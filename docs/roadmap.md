@@ -53,7 +53,7 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Sound | Other effects: equaliser bands, compression, reverberation, noise removal | Not started |
 | Exchange | FCPXML 1.9–1.11 and OpenTimelineIO, read and written, with a note for everything not carried | Built |
 | Exchange | XMEML timeline documents (`.xml`), read and written | Done (`craft-timeline`): what plays when, with a note for the node settings it has no place for |
-| Exchange | CMX 3600 edit decision lists | Written, not read: the spine's media as cuts from one hour, with speed, direction and held frames as motion lines, markers as locators, and a note for all that is left out |
+| Exchange | CMX 3600 edit decision lists | Written and read. Written: the spine's media as cuts from one hour, with speed, direction and held frames as motion lines, markers as locators, and a note for all that is left out. Read: pictures as the spine and sound alone under it, with motion lines and locators; the frame rate is guessed from the timecodes, source times are taken as times into the media, transitions come in as cuts and events that play over others are left out, each with a note |
 | Exchange | AAF | Not started (`craft-aaf`) |
 | Output | A sequence written as an MP4 file, H.264 picture and AAC sound, from the window (in the background) and the command line | Built, at three qualities and at the sequence's size or narrower, for all of the sequence or a part: the stretch marked in the window, or the times given on the command line. One container and one pair of codecs |
 | Output | One frame of a sequence as a PNG file | Done from the window (the frame at the playhead, at the sequence's size), the command line and for an agent |

@@ -422,6 +422,130 @@ fn decision_list(event: &Event, sequence: &Sequence, report: &mut Report) -> Str
     craft_timeline::edl::write(&OutHeader { title: sequence.name.clone(), rate, drop_frame: false, reel_len: 8 }, &events)
 }
 
+/// Reads a CMX 3600 edit decision list into a new event with one sequence. A list names its media by reel and says
+/// little about it, so the media here is as long as the list uses of it and may have no file; what the list has
+/// that is not kept is reported.
+fn read_decision_list(text: &str, name: &str, library: &mut Library, report: &mut Report) -> Result<Event, Error> {
+    use craft_timeline::edl::{Channel, Transition as Kind, guess_rate, looks_like_edl, parse};
+    let list = parse(text, report);
+    if list.events.iter().all(|event| event.lines.is_empty()) || !looks_like_edl(text) {
+        return Err(Error("not an edit decision list: no event lines".into()));
+    }
+    // A list does not say its rate.
+    let rate = guess_rate(&list);
+    report.warn(format!("a list does not say its frame rate: {} frames a second is taken from its timecodes", rate.as_f64()));
+    let format = Format { rate, ..Format::default() };
+    let tick = |frames: i64| rate.tick_of(frames.max(0));
+    // What plays when: each line that has length, with its event.
+    let mut lines = Vec::new();
+    for event in &list.events {
+        for line in &event.lines {
+            let [source_in, source_out, start, end] = line.tcs.map(|time| time.frames(rate, event.df));
+            if end > start {
+                lines.push((event, line, source_in, source_out.max(source_in + 1), start, end));
+            }
+        }
+    }
+    let first = lines.iter().map(|line| line.4).min().unwrap_or(0);
+    let pictures = lines.iter().any(|line| line.1.chans.contains(&Channel::V));
+    lines.sort_by_key(|line| line.4);
+
+    let mut event = Event::new(name);
+    let mut sequence = Sequence::new(list.title.clone().unwrap_or_else(|| name.to_string()), format);
+    let mut reels: BTreeMap<(String, Option<String>), AssetId> = BTreeMap::new();
+    let unbounded = MediaLengths::new();
+    let (mut not_cuts, mut odd_speeds, mut overlapping) = (0usize, 0usize, 0usize);
+    for (listed, line, source_in, source_out, start, end) in lines {
+        if line.trans != Kind::Cut {
+            not_cuts += 1;
+        }
+        let file = listed.files.first().cloned();
+        let id = *reels.entry((line.reel.clone(), file.clone())).or_insert_with(|| {
+            let id = library.take_asset_id();
+            let name = listed.from_clip.clone().filter(|_| file.is_some()).unwrap_or_else(|| line.reel.clone());
+            event.assets.push(Asset {
+                id,
+                name,
+                path: file,
+                duration: Tick::ZERO,
+                video: None,
+                audio: None,
+                keywords: Vec::new(),
+                rating: Default::default(),
+                sequence: None,
+                angles: Vec::new(),
+            });
+            id
+        });
+        let picture = line.chans.contains(&Channel::V);
+        let channels = line.chans.iter().filter(|channel| matches!(channel, Channel::A(_))).count() as u32;
+        if let Some(asset) = event.assets.iter_mut().find(|asset| asset.id == id) {
+            // The media is at least as long as what is used of it, and has what any line plays of it.
+            asset.duration = asset.duration.max(tick(source_out));
+            if picture && asset.video.is_none() {
+                asset.video = Some(VideoInfo { width: format.width, height: format.height, rate });
+            }
+            if channels > asset.audio.map_or(0, |audio| audio.channels) {
+                asset.audio = Some(AudioInfo { sample_rate: format.sample_rate, channels });
+            }
+        }
+        let duration = tick(end) - tick(start);
+        let mut node = Node::new(
+            listed.from_clip.clone().unwrap_or_else(|| line.reel.clone()),
+            Content::Media { asset: id, source_in: tick(source_in) },
+            duration,
+        );
+        // A motion line says how many frames of the media play each second: none is a held frame, fewer than none backwards.
+        if let Some((_, played)) = listed.m2.iter().find(|(reel, _)| *reel == line.reel).or(listed.m2.first()) {
+            let speed = played.abs() / rate.as_f64();
+            if *played == 0.0 {
+                node.held = true;
+            } else if speed.is_finite() && crate::SPEEDS.contains(&speed) {
+                node.speed = speed;
+                node.backwards = *played < 0.0;
+            } else {
+                odd_speeds += 1;
+            }
+        }
+        for (at, _, marker) in &listed.locs {
+            let offset = tick(at.frames(rate, listed.df)) - tick(start);
+            if offset >= Tick::ZERO && offset < duration {
+                node.markers.push(Marker { offset, name: marker.clone() });
+            }
+        }
+        let at = tick(start) - tick(first);
+        // Pictures make the spine, and sound alone lies under it; a list of sound alone makes the spine of that.
+        let placed = if picture || !pictures {
+            if at < sequence.duration() {
+                overlapping += 1;
+                continue;
+            }
+            sequence.apply(Edit::Insert { at, node }, &unbounded)
+        } else {
+            sequence.apply(Edit::Attach { at, lane: -1, node }, &unbounded)
+        };
+        if placed.is_err() {
+            overlapping += 1;
+        }
+    }
+    for (count, what) in [
+        (not_cuts, "events are dissolves, wipes or keys, and came in as cuts"),
+        (odd_speeds, "motion lines ask for a speed that cannot be set, and play at their own speed"),
+        (overlapping, "events play over others, or where nothing can be put, and were left out"),
+    ] {
+        if count > 0 {
+            report.warn(format!("{count} {what}"));
+        }
+    }
+    report
+        .warn("source times are taken as times into the media: media whose own timecode does not start at zero plays from another place".to_string());
+    if event.assets.iter().any(|asset| asset.path.is_none()) {
+        report.warn("the list names reels, not files: media without a file shows as missing until it is given one".to_string());
+    }
+    event.sequences.push(sequence);
+    Ok(event)
+}
+
 fn node_of(project: &Project, clip: &TrackItem, assets: &BTreeMap<ItemId, AssetId>, report: &mut Report) -> Node {
     let extra: Extra = clip.ext.as_deref().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
     let mut source_in = clip.source_in;
@@ -568,7 +692,7 @@ pub fn read(text: &str, document: Document, name: &str, library: &mut Library, r
         Document::Fcpxml => craft_timeline::fcpxml::import(text, &options, report),
         Document::Otio => craft_timeline::otio::import(text, &options, report),
         Document::Xmeml => craft_timeline::fcp7::import(text, &options, report),
-        Document::Edl => return Err(Error("edit decision lists are written, and not yet read".into())),
+        Document::Edl => return read_decision_list(text, name, library, report),
     }
     .map_err(|error| Error(error.to_string()))?;
     Ok(from_tracks(&imported, name, library, report))

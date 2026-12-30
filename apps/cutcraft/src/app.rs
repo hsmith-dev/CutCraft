@@ -675,7 +675,7 @@ impl CutCraft {
             .and_then(|extension| extension.to_str())
             .and_then(TimelineDocument::from_extension);
         if format.is_none() {
-            self.status = "Type a file name that ends in .otio, .fcpxml, .xml or, to write only, .edl.".into();
+            self.status = "Type a file name that ends in .otio, .fcpxml, .xml or .edl.".into();
         }
         format
     }

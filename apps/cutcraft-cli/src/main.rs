@@ -116,7 +116,7 @@ enum Command {
     },
     /// Print an example of every edit as JSON.
     Edits,
-    /// Read an FCPXML or OpenTimelineIO document into a new event.
+    /// Read a timeline document (.otio, .fcpxml, .xml or .edl) into a new event.
     Import {
         library: PathBuf,
         document: PathBuf,
@@ -171,7 +171,7 @@ enum Command {
         #[arg(long = "automation-write-root")]
         write: Vec<PathBuf>,
     },
-    /// Write a sequence as an FCPXML or OpenTimelineIO document, by the output's extension.
+    /// Write a sequence as a timeline document (.otio, .fcpxml, .xml or .edl), by the output's extension.
     Export {
         library: PathBuf,
         document: PathBuf,
@@ -204,7 +204,7 @@ fn document_format(path: &Path) -> Result<TimelineDocument, String> {
     path.extension()
         .and_then(|extension| extension.to_str())
         .and_then(TimelineDocument::from_extension)
-        .ok_or_else(|| format!("{}: the extension must be .otio, .fcpxml, .xml or, to write only, .edl", path.display()))
+        .ok_or_else(|| format!("{}: the extension must be .otio, .fcpxml, .xml or .edl", path.display()))
 }
 
 fn print_report(report: &Report) {

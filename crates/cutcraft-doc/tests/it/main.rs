@@ -768,3 +768,85 @@ fn an_edit_decision_list_carries_the_spine_s_media_and_says_what_it_leaves_out()
     assert_eq!(list.events[0].locs.len(), 1, "{text}");
     assert!(list.events[0].m2.is_empty() && list.events[1].m2.iter().any(|(_, speed)| *speed == 48.0), "{:?}", list.events[1].m2);
 }
+
+#[test]
+fn an_edit_decision_list_reads_back_as_the_spine_it_was_written_from() {
+    let mut library = library();
+    let event = &mut library.events[0];
+    let lengths = event.media_lengths();
+    let sequence = &mut event.sequences[0];
+    let (a, c) = (id(sequence, "A"), id(sequence, "C"));
+    sequence.apply(Edit::SetSpeed { id: c, speed: 2.0 }, &lengths).unwrap();
+    sequence.apply(Edit::AddMarker { id: a, offset: frames(12), name: "Look".into() }, &lengths).unwrap();
+    let wrote = event.sequences[0].clone();
+    let text = interchange::write(event, &wrote, Doc::Edl, &mut Report::default()).unwrap();
+
+    let mut into = Library::new("Read");
+    let mut report = Report::default();
+    let read = interchange::read(&text, Doc::Edl, "Read", &mut into, &mut report).unwrap();
+    assert!(report.warnings().any(|entry| entry.message.contains("frame rate")), "it says what it had to guess: {report:?}");
+    let got = &read.sequences[0];
+    assert_eq!(got.name, "Cut");
+    // What plays when on the spine, gap and all; the attached node was never in the list.
+    let spine = |sequence: &Sequence| sequence.spine.iter().map(|node| (node.is_gap(), node.duration, node.speed)).collect::<Vec<_>>();
+    assert_eq!(spine(got), spine(&wrote));
+    assert!(got.spine.iter().all(|node| node.attached.is_empty()));
+    let source = |sequence: &Sequence, at: usize| match sequence.spine[at].content {
+        Content::Media { source_in, .. } => source_in,
+        _ => panic!("not media"),
+    };
+    assert_eq!((source(got, 0), source(got, 2)), (source(&wrote, 0), source(&wrote, 2)));
+    assert_eq!(got.spine[0].markers, wrote.spine[0].markers);
+    assert_eq!(got.spine[0].name, "A");
+    // The media is named with its file, and is long enough for what plays of it.
+    let lengths = read.media_lengths();
+    assert!(read.assets.iter().all(|asset| asset.path.is_some() && asset.video.is_some()), "{:?}", read.assets);
+    for node in &got.spine {
+        if let Content::Media { asset, source_in } = node.content {
+            assert!(lengths[&asset] >= source_in + node.source_of(node.duration));
+        }
+    }
+}
+
+#[test]
+fn a_list_from_elsewhere_reads_with_its_sound_below_and_its_motion() {
+    // Reel timecodes from an hour, a dissolve, sound of its own under the pictures, a held frame and a backwards one.
+    let text = "TITLE: Elsewhere\nFCM: NON-DROP FRAME\n\
+        001  TAPE1    V     C        01:00:00:00 01:00:02:00 10:00:00:00 10:00:02:00\n\
+        002  TAPE1    V     C        01:00:02:00 01:00:02:00 10:00:02:00 10:00:02:00\n\
+        002  TAPE2    V     D    012 00:00:10:00 00:00:11:00 10:00:02:00 10:00:03:00\n\
+        003  MUSIC    AA    C        00:00:00:00 00:00:03:00 10:00:00:00 10:00:03:00\n\
+        004  TAPE2    V     C        00:00:20:00 00:00:20:01 10:00:03:00 10:00:04:00\n\
+        M2   TAPE2    000.0                      00:00:20:00\n\
+        005  TAPE2    V     C        00:00:30:00 00:00:31:00 10:00:04:00 10:00:05:00\n\
+        M2   TAPE2    -024.0                     00:00:30:23\n\
+        006  TAPE2    V     C        00:00:40:00 00:00:41:00 10:00:04:12 10:00:05:12\n";
+    let mut into = Library::new("Read");
+    let mut report = Report::default();
+    let read = interchange::read(text, Doc::Edl, "Read", &mut into, &mut report).unwrap();
+    let said = |part: &str| report.warnings().any(|entry| entry.message.contains(part));
+    assert!(said("came in as cuts") && said("were left out") && said("reels, not files"), "{report:?}");
+    let got = &read.sequences[0];
+    assert_eq!(got.name, "Elsewhere");
+    let second = Tick::from_seconds_f64(1.0);
+    // The list starts at ten hours; the sequence starts at nothing. The event that plays over another is left out.
+    assert_eq!(got.spine.iter().map(|node| node.duration).collect::<Vec<_>>(), [second * 2, second, second, second]);
+    assert_eq!(
+        got.spine.iter().map(|node| (node.held, node.backwards)).collect::<Vec<_>>(),
+        [(false, false), (false, false), (true, false), (false, true)]
+    );
+    // The sound lies under the first node, from the start, for all three seconds.
+    let under = &got.spine[0].attached;
+    assert_eq!(under.len(), 1);
+    assert!(under[0].lane < 0 && under[0].offset == Tick::ZERO && under[0].node.duration == second * 3);
+    // Three reels: two of pictures, one of stereo sound alone.
+    assert_eq!(read.assets.len(), 3);
+    let music = read.assets.iter().find(|asset| asset.name == "MUSIC").unwrap();
+    assert!(music.video.is_none() && music.audio.is_some_and(|audio| audio.channels == 2));
+    // Every edit still works on what was read: its media is long enough to be what it is.
+    let lengths = read.media_lengths();
+    let mut cut = got.clone();
+    let id = cut.spine[0].id;
+    cut.apply(Edit::Cut { at: second, all: false }, &lengths).unwrap();
+    assert!(cut.apply(Edit::Trim { id, edge: Edge::End, delta: -frames(6) }, &lengths).is_ok());
+}
