@@ -44,11 +44,36 @@ pub struct CutCraft {
     speaker: Option<crate::sound::Speaker>,
     /// Why there is no sound, once it has been tried: it is not tried again each time.
     silent: Option<String>,
+    /// A node being dragged in the timeline.
+    drag: Option<Drag>,
     /// A movie file to write the sequence to.
     movie_path: String,
     exporting: Option<Exporting>,
     viewer: Viewer,
 }
+
+/// A drag of a node in the timeline. The edit is made when the pointer lets go, so it is one step to undo.
+#[derive(Clone, Copy)]
+struct Drag {
+    id: NodeId,
+    grip: Grip,
+    /// Where in the sequence the pointer took hold.
+    from: Tick,
+}
+
+/// The part of a node the pointer took hold of.
+#[derive(Clone, Copy, PartialEq)]
+enum Grip {
+    /// Its first edge: dragging trims the start.
+    Start,
+    /// Its last edge: dragging trims the end.
+    End,
+    /// The rest: dragging moves the node.
+    Body,
+}
+
+/// How near an edge, in points, the pointer takes hold of the edge and not the node.
+const EDGE: f32 = 5.0;
 
 /// What the preview shows.
 #[derive(Default)]
@@ -112,6 +137,7 @@ impl CutCraft {
             running: false,
             speaker: None,
             silent: None,
+            drag: None,
             movie_path: String::new(),
             exporting: None,
             viewer: Viewer::default(),
@@ -649,15 +675,21 @@ impl CutCraft {
                 self.edit(Edit::Attach { at: self.playhead, lane: 2, node });
             }
             ui.separator();
-            if ui.button("Cut").on_hover_text("Cut everything playing at the playhead in two").clicked() {
+            if ui.button("Cut").on_hover_text("Cut everything playing at the playhead in two (⌘B)").clicked() {
                 self.edit(Edit::Cut { at: self.playhead, all: true });
             }
-            if ui.add_enabled(self.node.is_some(), egui::Button::new("Delete")).on_hover_text("Remove the node and close the space").clicked()
+            if ui
+                .add_enabled(self.node.is_some(), egui::Button::new("Delete"))
+                .on_hover_text("Remove the node and close the space (Delete)")
+                .clicked()
                 && let Some(id) = self.node
             {
                 self.edit(Edit::Delete { id });
             }
-            if ui.add_enabled(self.node.is_some(), egui::Button::new("Lift")).on_hover_text("Remove the node and leave a gap").clicked()
+            if ui
+                .add_enabled(self.node.is_some(), egui::Button::new("Lift"))
+                .on_hover_text("Remove the node and leave a gap (Shift Delete)")
+                .clicked()
                 && let Some(id) = self.node
             {
                 self.edit(Edit::Lift { id });
@@ -709,17 +741,32 @@ impl CutCraft {
                 );
                 second += step;
             }
-            let pointer = response.interact_pointer_pos();
-            let mut hit = None;
+            // The node and the part of it at a place in the timeline. A later node in the list lies over an earlier one.
+            let body_of = |placed: &cutcraft_doc::Placed<'_>| {
+                Rect::from_min_max(
+                    pos2(x_of(placed.start), y_of(placed.lane) + 2.0),
+                    pos2(x_of(placed.start + placed.node.duration), y_of(placed.lane) + LANE - 2.0),
+                )
+            };
+            let hit_at = |at: egui::Pos2| {
+                placed.iter().rev().find(|placed| body_of(placed).contains(at)).map(|placed| {
+                    let body = body_of(placed);
+                    // A short node keeps a middle to move it by.
+                    let edge = EDGE.min(body.width() / 3.0);
+                    let grip = if at.x - body.left() < edge {
+                        Grip::Start
+                    } else if body.right() - at.x < edge {
+                        Grip::End
+                    } else {
+                        Grip::Body
+                    };
+                    (placed.node.id, grip)
+                })
+            };
+            let time_at = |x: f32| sequence.format.rate.snap_nearest(Tick::from_seconds_f64(f64::from(((x - rect.left()) / zoom).max(0.0))));
             for placed in &placed {
                 let node = placed.node;
-                let body = Rect::from_min_max(
-                    pos2(x_of(placed.start), y_of(placed.lane) + 2.0),
-                    pos2(x_of(placed.start + node.duration), y_of(placed.lane) + LANE - 2.0),
-                );
-                if pointer.is_some_and(|pointer| body.contains(pointer)) {
-                    hit = Some(node.id);
-                }
+                let body = body_of(placed);
                 if node.is_gap() {
                     painter.rect_stroke(body, CornerRadius::same(3), Stroke::new(1.0, visuals.weak_text_color()), StrokeKind::Inside);
                     continue;
@@ -744,6 +791,12 @@ impl CutCraft {
                     FontId::proportional(12.0),
                     text,
                 );
+                if placed.lane == 0 && node.dissolve > Tick::ZERO && placed.start > Tick::ZERO {
+                    // A dissolve is a slope across the cut, as long as it lasts.
+                    let half = Tick(node.dissolve.0 / 2);
+                    let (from, to) = (pos2(x_of(placed.start - half), body.bottom()), pos2(x_of(placed.start + half), body.top()));
+                    painter.line_segment([from, to], Stroke::new(2.0, visuals.text_color()));
+                }
                 if placed.lane != 0 {
                     // The stem that ties an attached node to its place on the spine.
                     let x = body.left() + 1.0;
@@ -757,17 +810,128 @@ impl CutCraft {
             }
             let x = x_of(self.playhead);
             painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(2.0, visuals.error_fg_color));
-            if let Some(pointer) = pointer {
-                let seconds = f64::from(((pointer.x - rect.left()) / zoom).max(0.0));
-                self.playhead = sequence.format.rate.snap_nearest(Tick::from_seconds_f64(seconds));
-                if response.clicked() || response.drag_started() {
-                    self.node = hit;
+
+            if let Some(over) = response.hover_pos()
+                && self.drag.is_none()
+                && hit_at(over).is_some_and(|(_, grip)| grip != Grip::Body)
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            let (origin, latest) = ui.input(|input| (input.pointer.press_origin(), input.pointer.latest_pos()));
+            if response.drag_started() {
+                self.drag = origin.and_then(|origin| hit_at(origin).map(|(id, grip)| Drag { id, grip, from: time_at(origin.x) }));
+                if let Some(drag) = self.drag {
+                    self.node = Some(drag.id);
+                }
+            }
+            match (self.drag, response.interact_pointer_pos()) {
+                // A drag that took hold of nothing moves the playhead, as a click does.
+                (None, Some(pointer)) => {
+                    self.playhead = time_at(pointer.x);
+                    if response.clicked() {
+                        self.node = hit_at(pointer).map(|(id, _)| id);
+                    }
+                }
+                (Some(drag), Some(pointer)) => {
+                    // Where the edge or the node will go.
+                    painter.line_segment(
+                        [pos2(pointer.x, rect.top() + RULER), pos2(pointer.x, rect.bottom())],
+                        Stroke::new(2.0, visuals.selection.stroke.color),
+                    );
+                    let moved = (time_at(pointer.x) - drag.from).seconds();
+                    self.status = match drag.grip {
+                        Grip::Start => format!("Start {moved:+.2} s"),
+                        Grip::End => format!("End {moved:+.2} s"),
+                        Grip::Body => format!("Move {moved:+.2} s"),
+                    };
+                }
+                _ => {}
+            }
+            if response.drag_stopped()
+                && let Some(drag) = self.drag.take()
+                && let Some(latest) = latest
+            {
+                let delta = time_at(latest.x) - drag.from;
+                let edit = match (drag.grip, sequence.place_of(drag.id)) {
+                    (Grip::Start, _) => (delta != Tick::ZERO).then_some(Edit::Trim { id: drag.id, edge: Edge::Start, delta }),
+                    (Grip::End, _) => (delta != Tick::ZERO).then_some(Edit::Trim { id: drag.id, edge: Edge::End, delta }),
+                    (Grip::Body, Some(cutcraft_doc::Place::Spine { index })) => {
+                        // The node goes where the node under the pointer is; past the end, last.
+                        let time = time_at(latest.x);
+                        let mut start = Tick::ZERO;
+                        let mut to = sequence.spine.len().saturating_sub(1);
+                        for (at, node) in sequence.spine.iter().enumerate() {
+                            if time < start + node.duration {
+                                to = at;
+                                break;
+                            }
+                            start += node.duration;
+                        }
+                        (to != index).then_some(Edit::Reorder { id: drag.id, to })
+                    }
+                    (Grip::Body, Some(cutcraft_doc::Place::Attached { .. })) => {
+                        placed.iter().find(|placed| placed.node.id == drag.id).and_then(|placed| {
+                            let lane = top - ((latest.y - rect.top() - RULER) / LANE).floor() as i32;
+                            let lane = if lane == 0 { placed.lane } else { lane.clamp(bottom - 1, top + 1) };
+                            let at = (placed.start + delta).max(Tick::ZERO);
+                            (at != placed.start || lane != placed.lane).then_some(Edit::MoveAttached { id: drag.id, at, lane })
+                        })
+                    }
+                    (Grip::Body, None) => None,
+                };
+                self.status.clear();
+                if let Some(edit) = edit {
+                    self.edit(edit);
                 }
             }
         });
     }
 
+    /// The keys that work whenever no text field has them.
+    fn keys(&mut self, ui: &mut Ui) {
+        if ui.ctx().egui_wants_keyboard_input() {
+            return;
+        }
+        use egui::Key;
+        let pressed = |key: Key| ui.input(|input| input.key_pressed(key));
+        let (command, shift) = ui.input(|input| (input.modifiers.command, input.modifiers.shift));
+        let Some(sequence) = self.sequence() else { return };
+        let (frame, end) = (sequence.format.rate.frame_duration(), sequence.format.rate.snap(sequence.extent()));
+        // Where nodes start and end: the places the playhead jumps between.
+        let mut cuts: Vec<Tick> = sequence.placed().iter().flat_map(|placed| [placed.start, placed.start + placed.node.duration]).collect();
+        cuts.sort();
+        let step = if shift { Tick(frame.0 * 10) } else { frame };
+        if command && pressed(Key::Z) {
+            if shift {
+                self.document.redo()
+            } else {
+                self.document.undo()
+            };
+        } else if command && pressed(Key::S) {
+            self.save();
+        } else if command && pressed(Key::B) {
+            self.edit(Edit::Cut { at: self.playhead, all: true });
+        } else if (pressed(Key::Delete) || pressed(Key::Backspace))
+            && let Some(id) = self.node
+        {
+            self.edit(if shift { Edit::Lift { id } } else { Edit::Delete { id } });
+        } else if pressed(Key::ArrowLeft) {
+            self.playhead = (self.playhead - step).max(Tick::ZERO);
+        } else if pressed(Key::ArrowRight) {
+            self.playhead = (self.playhead + step).min(end);
+        } else if pressed(Key::ArrowUp) {
+            self.playhead = cuts.iter().rev().find(|cut| **cut < self.playhead).copied().unwrap_or(Tick::ZERO);
+        } else if pressed(Key::ArrowDown) {
+            self.playhead = cuts.iter().find(|cut| **cut > self.playhead).copied().unwrap_or(end);
+        } else if pressed(Key::Home) {
+            self.playhead = Tick::ZERO;
+        } else if pressed(Key::End) {
+            self.playhead = end;
+        }
+    }
+
     fn body(&mut self, ui: &mut Ui) {
+        self.keys(ui);
         self.advance(ui);
         self.follow_export(ui);
         egui::Panel::top("cutcraft top").show(ui, |ui| self.top_bar(ui));
@@ -859,5 +1023,127 @@ mod tests {
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
         let outside: Vec<_> = after.iter().filter(|(at, text)| !text.trim().is_empty() && !screen.contains(*at)).collect();
         assert!(outside.is_empty(), "written outside the window: {outside:?}");
+    }
+
+    /// One frame of the window with `events` arriving in it.
+    fn frame(app: &mut CutCraft, context: &egui::Context, events: Vec<egui::Event>) {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
+        let mut output = context.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| app.body(ui));
+        output.textures_delta.clear();
+    }
+
+    /// Presses at `from`, moves to `to` and lets go, a frame at a time as a hand would.
+    fn drag(app: &mut CutCraft, context: &egui::Context, from: egui::Pos2, to: egui::Pos2) {
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(app, context, vec![egui::Event::PointerMoved(from)]);
+        frame(app, context, vec![button(from, true)]);
+        for step in 1..=4 {
+            frame(app, context, vec![egui::Event::PointerMoved(from + (to - from) * (step as f32 / 4.0))]);
+        }
+        frame(app, context, vec![button(to, false)]);
+        frame(app, context, Vec::new());
+    }
+
+    fn key(app: &mut CutCraft, context: &egui::Context, key: egui::Key, modifiers: egui::Modifiers) {
+        let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
+        for pressed in [true, false] {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::ModifiersChanged(modifiers), event(pressed)],
+                ..Default::default()
+            };
+            let mut output = context.run_ui(input, |ui| app.body(ui));
+            output.textures_delta.clear();
+        }
+    }
+
+    /// Where a node's name is written in the timeline: just inside its left edge, at its middle height.
+    fn name_at(app: &mut CutCraft, context: &egui::Context, name: &str) -> egui::Pos2 {
+        // The shelf and the inspector may write the name too; the timeline is the lowest.
+        let all = written(app, context);
+        let at = all.iter().filter(|(_, text)| text.ends_with(name)).map(|(at, _)| *at).max_by(|a, b| a.y.total_cmp(&b.y));
+        at.unwrap() + vec2(0.0, 5.0)
+    }
+
+    fn spine(app: &CutCraft) -> Vec<(String, f64)> {
+        app.sequence().unwrap().spine.iter().map(|node| (node.name.clone(), node.duration.seconds())).collect()
+    }
+
+    #[test]
+    fn dragging_in_the_timeline_trims_moves_and_reorders_in_one_step_each() {
+        let mut app = CutCraft::open(None);
+        let second = Tick::from_seconds_f64(1.0);
+        for name in ["First", "Second"] {
+            app.edit(Edit::Append { node: Node::new(name, Content::Title { text: name.into() }, second + second) });
+        }
+        app.edit(Edit::Attach { at: Tick::ZERO, lane: 1, node: Node::new("Over", Content::Title { text: "Over".into() }, second) });
+        let context = egui::Context::default();
+        let zoom = app.zoom;
+
+        // The last edge of "Second", four seconds along, dragged one second earlier.
+        let second_name = name_at(&mut app, &context, "Second");
+        let first_name = name_at(&mut app, &context, "First");
+        let edge = pos2(first_name.x - 5.0 + 4.0 * zoom - 2.0, second_name.y);
+        drag(&mut app, &context, edge, edge - vec2(zoom, 0.0));
+        assert_eq!(spine(&app), [("First".to_string(), 2.0), ("Second".to_string(), 1.0)], "{}", app.status);
+        app.document.undo();
+        assert_eq!(spine(&app)[1].1, 2.0, "one drag is one step to undo");
+
+        // "Second" dragged by its middle onto "First" goes before it.
+        let middle = second_name + vec2(zoom, 0.0);
+        drag(&mut app, &context, middle, first_name + vec2(zoom, 0.0));
+        assert_eq!(spine(&app).iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["Second", "First"], "{}", app.status);
+
+        // "Over" went with "First", which it is attached to. Dragged a second later, it starts a second later in its lane.
+        let start_of_over = |app: &CutCraft| {
+            let sequence = app.sequence().unwrap();
+            sequence.placed().iter().find(|placed| placed.node.name == "Over").map(|placed| (placed.start.seconds(), placed.lane)).unwrap()
+        };
+        assert_eq!(start_of_over(&app), (2.0, 1));
+        let over = name_at(&mut app, &context, "Over") + vec2(zoom / 2.0, 0.0);
+        drag(&mut app, &context, over, over + vec2(zoom, 0.0));
+        assert_eq!(start_of_over(&app), (3.0, 1), "{}", app.status);
+
+        // A click on nothing moves the playhead and selects nothing.
+        let empty = pos2(first_name.x + 6.0 * zoom, first_name.y);
+        frame(&mut app, &context, vec![egui::Event::PointerMoved(empty)]);
+        for pressed in [true, false] {
+            let click = egui::Event::PointerButton { pos: empty, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            frame(&mut app, &context, vec![click]);
+        }
+        assert!(app.node.is_none() && app.playhead > second * 5, "playhead at {}", app.playhead.seconds());
+    }
+
+    #[test]
+    fn keys_move_the_playhead_and_change_the_sequence() {
+        let mut app = CutCraft::open(None);
+        let second = Tick::from_seconds_f64(1.0);
+        for name in ["First", "Second"] {
+            app.edit(Edit::Append { node: Node::new(name, Content::Title { text: name.into() }, second + second) });
+        }
+        let context = egui::Context::default();
+        written(&mut app, &context);
+        let none = egui::Modifiers::NONE;
+        key(&mut app, &context, egui::Key::ArrowDown, none);
+        assert_eq!(app.playhead, second + second, "down goes to the next cut");
+        key(&mut app, &context, egui::Key::ArrowRight, none);
+        assert!(app.playhead > second + second && app.playhead < second * 3, "right goes one frame on");
+        key(&mut app, &context, egui::Key::ArrowUp, none);
+        assert_eq!(app.playhead, second + second);
+        key(&mut app, &context, egui::Key::End, none);
+        assert_eq!(app.playhead, second * 4);
+        key(&mut app, &context, egui::Key::Home, none);
+        assert_eq!(app.playhead, Tick::ZERO);
+
+        app.playhead = second;
+        key(&mut app, &context, egui::Key::B, egui::Modifiers::COMMAND);
+        assert_eq!(spine(&app).len(), 3, "cut at the playhead");
+        app.node = app.sequence().map(|sequence| sequence.spine[0].id);
+        key(&mut app, &context, egui::Key::Delete, none);
+        assert_eq!(spine(&app).len(), 2);
+        assert!(app.node.is_none());
+        key(&mut app, &context, egui::Key::Z, egui::Modifiers::COMMAND);
+        assert_eq!(spine(&app).len(), 3, "undone");
     }
 }

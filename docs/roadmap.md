@@ -12,7 +12,7 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Sequence | Trackless spine that ripples; gaps as nodes; nodes attached in lanes above and below | Built |
 | Sequence | Append, insert, overwrite, attach | Built |
 | Sequence | Delete (ripple), lift (leave a gap), cut at the playhead | Built |
-| Sequence | Trim either edge, roll a cut, slip media, reorder the spine, move attached nodes | Built in the engine; the window has trim and slip buttons, no dragging yet |
+| Sequence | Trim either edge, roll a cut, slip media, reorder the spine, move attached nodes | Built. In the window: drag an edge to trim, drag a spine node onto another to reorder, drag an attached node to move it or change its lane; each drag is one step to undo. Roll and slip have no drag yet (slip has buttons). The node does not follow the pointer while dragged: a line shows where it will go |
 | Sequence | Slide edits, three-point edits from marked ranges | Not started |
 | Sequence | Unlimited undo and redo | Built (200 steps) |
 | Sequence | Markers on nodes | Engine only |
@@ -37,7 +37,8 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Output | A sequence written as an MP4 file, H.264 picture and AAC sound, from the window (in the background) and the command line | Built: fixed quality |
 | Output | Other codecs and containers, quality settings, stills, sound-only files | Not started |
 | Interface | Shelf, node settings, sequence view, status line | Built, plain |
-| Interface | File dialogs, menus, keyboard commands through the Craft command registry, docking | Not started: file names are typed |
+| Interface | Keyboard commands | Built, fixed keys: Space plays, arrows step a frame (Shift: ten) or jump between cuts, Home and End, Delete removes (Shift: leaves a gap), ⌘B cuts, ⌘Z and ⇧⌘Z undo and redo, ⌘S saves. Not yet through the Craft command registry, so they cannot be changed |
+| Interface | File dialogs, menus, docking | Not started: file names are typed |
 | Interface | Translation, screen-reader names for the sequence view | Not started |
 | Automation | Every edit as JSON from the command line | Built |
 | Automation | MCP entry point confined to read and write roots | Not started |
