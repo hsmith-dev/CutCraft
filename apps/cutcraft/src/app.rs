@@ -15,8 +15,8 @@ use craft::ui::shell::app::ShellApp;
 use craft_timeline::Report;
 use cutcraft_doc::interchange::{self, Document as TimelineDocument};
 use cutcraft_doc::{
-    Align, Angle, Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Event, Format, Keyframe, Level, Library, Node, NodeId, Rating, Sequence,
-    SequenceRef, Take, Tick, Tone, Transition, VideoInfo,
+    Align, Angle, Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Effect, Event, Format, Keyframe, Level, Library, Node, NodeId, Rating,
+    Sequence, SequenceRef, Take, Tick, Tone, Transition, VideoInfo,
 };
 use cutcraft_render::{Delivery, Quality, Renderer};
 use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -1128,6 +1128,42 @@ impl CutCraft {
             cropped |= ui.add(egui::Slider::new(&mut crop.bottom, 0.0..=0.95).text("Crop bottom")).changed();
             if cropped {
                 self.edit(Edit::SetCrop { id, crop });
+            }
+        });
+        egui::CollapsingHeader::new("Effects").show(ui, |ui| {
+            // Done to the picture in this order, before it is placed.
+            let mut effects = node.effects.clone();
+            let mut changed = false;
+            let mut gone = None;
+            for (index, effect) in effects.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(format!("{}. {}", index + 1, effect.name()));
+                    if let Effect::Blur { amount } | Effect::Vignette { amount } = effect {
+                        changed |= ui.add(egui::Slider::new(amount, 0.0..=1.0)).changed();
+                    }
+                    if ui.small_button("✕").on_hover_text("Take this effect away").clicked() {
+                        gone = Some(index);
+                    }
+                });
+            }
+            if let Some(index) = gone {
+                effects.remove(index);
+                changed = true;
+            }
+            if effects.len() < Effect::MOST {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Add");
+                    let kinds = [Effect::Blur { amount: 0.25 }, Effect::Mirror, Effect::Flip, Effect::Invert, Effect::Vignette { amount: 0.5 }];
+                    for effect in kinds {
+                        if ui.small_button(effect.name()).clicked() {
+                            effects.push(effect);
+                            changed = true;
+                        }
+                    }
+                });
+            }
+            if changed {
+                self.edit(Edit::SetEffects { id, effects });
             }
         });
         egui::CollapsingHeader::new("Colour").show(ui, |ui| {

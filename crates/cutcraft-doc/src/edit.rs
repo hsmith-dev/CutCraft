@@ -111,6 +111,11 @@ pub enum Edit {
         id: NodeId,
         gain_db: f64,
     },
+    /// What is done to a node's picture before it is placed, in order: all of its effects at once.
+    SetEffects {
+        id: NodeId,
+        effects: Vec<crate::model::Effect>,
+    },
     /// Shape a node's sound: where it sits between left and right, and what is cut from its low and high ends.
     SetTone {
         id: NodeId,
@@ -696,6 +701,19 @@ impl Sequence {
                     return Err(EditError::BadValue);
                 }
                 self.node_mut(id).ok_or(EditError::NoSuchNode(id))?.gain_db = gain_db;
+            }
+            Edit::SetEffects { id, effects } => {
+                if effects.len() > crate::model::Effect::MOST || !effects.iter().all(crate::model::Effect::is_valid) {
+                    return Err(EditError::BadValue);
+                }
+                let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;
+                if node.is_gap() {
+                    return Err(EditError::BadNode);
+                }
+                if node.effects == effects {
+                    return Err(EditError::NothingToDo);
+                }
+                node.effects = effects;
             }
             Edit::SetTone { id, tone } => {
                 if !tone.is_valid() {

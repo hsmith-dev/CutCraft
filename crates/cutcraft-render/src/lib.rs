@@ -19,6 +19,7 @@ use craft_media::isobmff::{AvcConfig, Brand, Mp4Writer, SampleEntry, TrackConfig
 use craft_video::h264::{Encoder, EncoderConfig, PacketFormat, RateControl, YuvFrame};
 use cutcraft_doc::{Colour, Content, Crop, Event, NodeId, Placement, Sequence, Tick, Transition};
 
+mod effects;
 mod text;
 use cutcraft_media::{Movie, Picture, Sound};
 
@@ -262,7 +263,7 @@ impl Renderer {
                         *title = Title { text: text.clone(), size, style: node.style, drawn: text::picture(text, size as f32, node.style) };
                     }
                     if let Some((picture, missing)) = &title.drawn {
-                        lay(&mut frame, picture, Size::Own, look);
+                        lay(&mut frame, &effects::apply(picture, &node.effects), Size::Own, look);
                         if *missing > 0 {
                             frame.notes.push(format!("the title \"{}\" has {missing} characters the title font cannot draw", node.name));
                         }
@@ -290,7 +291,8 @@ impl Renderer {
                         let at = (*source_in + node.media_at(time - span.start, one)).max(Tick::ZERO);
                         let drawn = self.inner.get_or_insert_default().frame_inside(event, inside, at, width, depth + 1);
                         frame.notes.extend(drawn.notes);
-                        lay(&mut frame, &Picture { width: drawn.width, height: drawn.height, rgba: drawn.rgba }, Size::Fit, look);
+                        let drawn = Picture { width: drawn.width, height: drawn.height, rgba: drawn.rgba };
+                        lay(&mut frame, &effects::apply(&drawn, &node.effects), Size::Fit, look);
                         continue;
                     }
                     let Some(path) = &asset.path else {
@@ -307,7 +309,7 @@ impl Renderer {
                         Err(error) => Err(error.clone()),
                     };
                     match picture {
-                        Ok(picture) => lay(&mut frame, picture, Size::Fit, look),
+                        Ok(picture) => lay(&mut frame, &effects::apply(picture, &node.effects), Size::Fit, look),
                         Err(error) => frame.notes.push(format!("{path}: {error}")),
                     }
                 }

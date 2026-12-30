@@ -743,3 +743,63 @@ fn grouped_angles_show_and_sound_the_angle_a_node_is_set_to() {
     let ((left, right), loud, notes) = seen_and_heard(&cut);
     assert!(left + right == 0 && loud == 0.0 && notes == 2);
 }
+
+#[test]
+fn effects_change_a_node_s_picture_each_in_its_own_way() {
+    use cutcraft_doc::Effect;
+    // The movie's letters are on the left for its first second.
+    let (event, mut cut) = with_movie();
+    let id = cut.spine[0].id;
+    let at = Tick::from_seconds_f64(0.5);
+    let mut renderer = Renderer::new();
+    let mut with = |effects: Vec<Effect>| {
+        // It may be what is already set.
+        let _ = cut.apply(Edit::SetEffects { id, effects: effects.clone() }, &MediaLengths::new());
+        assert_eq!(cut.spine[0].effects, effects);
+        let frame = renderer.frame(&event, &cut, at);
+        assert!(frame.notes.is_empty(), "{:?}", frame.notes);
+        frame
+    };
+    let plain = with(Vec::new());
+    let (left, right) = halves(&plain);
+    assert!(left > right);
+    let all = light(&plain.rgba) as f64;
+    let near = |a: f64, b: f64, part: f64| (a - b).abs() <= b.abs() * part;
+
+    let (mirrored_left, mirrored_right) = halves(&with(vec![Effect::Mirror]));
+    assert!(near(mirrored_left as f64, right as f64, 0.02) && near(mirrored_right as f64, left as f64, 0.02), "left and right change over");
+    assert!(with(vec![Effect::Mirror, Effect::Mirror]).rgba == plain.rgba, "and twice is as it was");
+
+    let top_and_bottom = |frame: &cutcraft_render::Frame| {
+        let (top, bottom) = frame.rgba.split_at(frame.rgba.len() / 2);
+        (light(top) as f64, light(bottom) as f64)
+    };
+    let (top, bottom) = top_and_bottom(&plain);
+    let (flipped_top, flipped_bottom) = top_and_bottom(&with(vec![Effect::Flip]));
+    assert!(near(flipped_top, bottom, 0.02) && near(flipped_bottom, top, 0.02), "top and bottom change over");
+    assert!(with(vec![Effect::Flip, Effect::Flip]).rgba == plain.rgba);
+
+    // Inverted, each pixel has what it lacked: the two together are as much light as a white frame.
+    let inverted = light(&with(vec![Effect::Invert]).rgba) as f64;
+    let white = f64::from(plain.width * plain.height) * 255.0 * 3.0;
+    assert!(near(inverted + all, white, 0.01), "{inverted} + {all} of {white}");
+
+    // Blurred, there is as much light, with less difference between neighbours.
+    let edges =
+        |frame: &cutcraft_render::Frame| frame.rgba.as_chunks::<4>().0.windows(2).map(|pair| u64::from(pair[0][1].abs_diff(pair[1][1]))).sum::<u64>();
+    let soft = with(vec![Effect::Blur { amount: 1.0 }]);
+    assert!(near(light(&soft.rgba) as f64, all, 0.05), "{} of {all}", light(&soft.rgba));
+    assert!(edges(&soft) * 2 < edges(&plain), "{} of {}", edges(&soft), edges(&plain));
+    assert!(edges(&with(vec![Effect::Blur { amount: 0.3 }])) > edges(&soft), "less blur leaves more edge");
+
+    // A vignette darkens most at the edges: mirrored first, so the letters are on both sides to be darkened.
+    let dark = with(vec![Effect::Vignette { amount: 1.0 }]);
+    assert!(light(&dark.rgba) < light(&plain.rgba));
+    let middle = (plain.height as usize / 2 * plain.width as usize + plain.width as usize / 2) * 4;
+    assert!(dark.rgba[middle].abs_diff(plain.rgba[middle]) <= 1, "the middle stays");
+
+    // What is not an effect, or too many of them, is refused.
+    for effects in [vec![Effect::Blur { amount: 2.0 }], vec![Effect::Vignette { amount: f64::NAN }], vec![Effect::Invert; 9]] {
+        assert_eq!(cut.apply(Edit::SetEffects { id, effects }, &MediaLengths::new()), Err(cutcraft_doc::EditError::BadValue));
+    }
+}

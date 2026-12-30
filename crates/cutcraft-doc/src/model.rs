@@ -248,6 +248,46 @@ pub struct Take {
     pub content: Content,
 }
 
+/// Something done to a node's picture before it is placed in the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
+pub enum Effect {
+    /// Softened, as if out of focus: `amount` from 0, which does nothing, to 1.
+    Blur { amount: f64 },
+    /// Left and right changed over.
+    Mirror,
+    /// Top and bottom changed over.
+    Flip,
+    /// Light made dark and dark light, each colour to its opposite.
+    Invert,
+    /// Darker towards the corners: `amount` from 0, which does nothing, to 1, which makes the corners black.
+    Vignette { amount: f64 },
+}
+
+impl Effect {
+    /// The most effects a node may have.
+    pub const MOST: usize = 8;
+
+    /// What the effect is called where one is chosen.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Effect::Blur { .. } => "Blur",
+            Effect::Mirror => "Mirror",
+            Effect::Flip => "Flip",
+            Effect::Invert => "Invert",
+            Effect::Vignette { .. } => "Vignette",
+        }
+    }
+
+    /// Whether an edit may set this: its amount, if it has one, from 0 to 1.
+    pub fn is_valid(&self) -> bool {
+        match self {
+            Effect::Blur { amount } | Effect::Vignette { amount } => (0.0..=1.0).contains(amount),
+            Effect::Mirror | Effect::Flip | Effect::Invert => true,
+        }
+    }
+}
+
 /// How a node's sound is shaped: where it sits between left and right, and what is cut from its low and high ends.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -458,6 +498,9 @@ pub struct Node {
     /// The node shows one frame of its media, the one at `source_in`, for as long as it lasts, and is silent.
     #[serde(default)]
     pub held: bool,
+    /// What is done to the node's picture, in this order, before it is placed.
+    #[serde(default)]
+    pub effects: Vec<Effect>,
     /// How the node's sound is shaped.
     #[serde(default)]
     pub tone: Tone,
@@ -587,6 +630,7 @@ impl Node {
             smooth: false,
             backwards: false,
             held: false,
+            effects: Vec::new(),
             angle: 0,
             sound_angle: None,
             tone: Tone::default(),

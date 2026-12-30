@@ -9,6 +9,7 @@ pub use craft_time::{FrameRate, Tick};
 pub use edit::{Edge, Edit, EditError, MediaLengths};
 pub use history::Document;
 pub use model::{
-    Align, Angle, Asset, AssetId, Attached, AudioInfo, Colour, Content, Crop, Event, Format, Keyframe, LIBRARY_VERSION, Level, Library, LibraryError,
-    Marker, Node, NodeId, Place, Placed, Placement, Rating, SPEEDS, Sequence, SequenceRef, Span, Take, TitleStyle, Tone, Transition, VideoInfo,
+    Align, Angle, Asset, AssetId, Attached, AudioInfo, Colour, Content, Crop, Effect, Event, Format, Keyframe, LIBRARY_VERSION, Level, Library,
+    LibraryError, Marker, Node, NodeId, Place, Placed, Placement, Rating, SPEEDS, Sequence, SequenceRef, Span, Take, TitleStyle, Tone, Transition,
+    VideoInfo,
 };
