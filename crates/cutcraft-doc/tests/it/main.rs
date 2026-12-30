@@ -916,3 +916,35 @@ fn captions_are_read_from_a_file_kept_in_order_and_written_as_another_kind() {
     let kept = Library::from_json(&library.to_json().unwrap()).unwrap();
     assert_eq!(kept.events[0].sequences[0].captions, read);
 }
+
+#[test]
+fn media_is_fitted_to_a_stretch_by_its_speed_and_nothing_else_moves() {
+    // A, B and C, each of 48 frames. 96 frames of media go over B alone: at twice the speed.
+    let mut sequence = three();
+    let before = sequence.clone();
+    sequence.apply(Edit::Fit { from: frames(48), until: frames(96), node: clip("New", 500, 96) }, &media()).unwrap();
+    assert_eq!(names(&sequence), ["A", "New", "C"]);
+    let new = &sequence.spine[1];
+    assert_eq!((new.duration, new.speed), (frames(48), 2.0));
+    assert_eq!(new.source_of(new.duration), frames(96), "all of the media plays");
+    assert_eq!(sequence.duration(), before.duration());
+    // Less media than the stretch plays slower, over parts of two nodes, which keep what is left of them.
+    let mut sequence = before.clone();
+    sequence.apply(Edit::Fit { from: frames(24), until: frames(72), node: clip("New", 500, 24) }, &media()).unwrap();
+    assert_eq!(
+        sequence.spine.iter().map(|node| (node.name.as_str(), node.duration)).collect::<Vec<_>>(),
+        [("A", frames(24)), ("New", frames(48)), ("B", frames(24)), ("C", frames(48))]
+    );
+    assert_eq!(sequence.spine[1].speed, 0.5);
+    // A speed no node can have, a stretch of no length, and what is not media are refused, and change nothing.
+    let mut sequence = before.clone();
+    let title = Node::new("Words", Content::Title { text: "Hi".into() }, frames(24));
+    for (edit, why) in [
+        (Edit::Fit { from: frames(0), until: frames(2), node: clip("New", 0, 960) }, EditError::BadValue),
+        (Edit::Fit { from: frames(48), until: frames(48), node: clip("New", 0, 48) }, EditError::BadTime),
+        (Edit::Fit { from: frames(0), until: frames(48), node: title }, EditError::NotMedia),
+    ] {
+        assert_eq!(sequence.apply(edit, &media()), Err(why));
+    }
+    assert_eq!(sequence, before);
+}

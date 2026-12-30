@@ -414,6 +414,7 @@ fn examples() -> Vec<Edit> {
         Edit::MoveAttached { id, at: second, lane: -1 },
         Edit::SetEnabled { id, enabled: false },
         Edit::SetGain { id, gain_db: -6.0 },
+        Edit::Fit { from: second, until: second + second + second, node: node.clone() },
         Edit::SetCaptions { captions: vec![cutcraft_doc::Caption { start: second, end: second + second, text: "Hello".into() }] },
         Edit::BurnCaptions { on: true },
         Edit::SetEffects { id, effects: vec![cutcraft_doc::Effect::Blur { amount: 0.5 }, cutcraft_doc::Effect::Mirror] },

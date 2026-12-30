@@ -1710,6 +1710,14 @@ impl CutCraft {
             {
                 self.edit(Edit::Overwrite { at: self.playhead, node });
             }
+            let fit = ui.add_enabled(self.range.is_some(), egui::Button::new("Fit"));
+            let fit =
+                fit.on_hover_text("Put the selected media over the marked stretch, faster or slower so that all of it plays there; nothing moves");
+            if fit.clicked()
+                && let (Some((from, until)), Some(node)) = (self.range, self.node_of_selected_media())
+            {
+                self.edit(Edit::Fit { from, until, node });
+            }
             if ui
                 .button("Hold frame")
                 .on_hover_text("Hold the frame at the playhead for two seconds, in silence; what follows moves later. Trim it to the length wanted")

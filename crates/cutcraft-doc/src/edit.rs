@@ -38,6 +38,14 @@ pub enum Edit {
         at: Tick,
         node: Node,
     },
+    /// Put a node of media over the spine from `from` until `until`, replacing what plays there, at whatever speed
+    /// makes all of the node play in that time. Nothing after it moves. Refused when that speed is one no node can
+    /// have.
+    Fit {
+        from: Tick,
+        until: Tick,
+        node: Node,
+    },
     /// Attach a node at `at`, in `lane`, to the spine node playing there.
     Attach {
         at: Tick,
@@ -499,6 +507,23 @@ impl Sequence {
                     offset += old.duration;
                 }
                 self.spine.insert(first, node);
+            }
+            Edit::Fit { from, until, mut node } => {
+                let (from, until) = (self.on_grid(from), self.on_grid(until));
+                if from < Tick::ZERO || until <= from {
+                    return Err(EditError::BadTime);
+                }
+                if !matches!(node.content, Content::Media { .. }) || node.held {
+                    return Err(EditError::NotMedia);
+                }
+                // As much media as the node plays now, in the time there is.
+                let speed = node.source_of(node.duration).0 as f64 / (until - from).0 as f64;
+                if !speed.is_finite() || !SPEEDS.contains(&speed) {
+                    return Err(EditError::BadValue);
+                }
+                node.speed = speed;
+                node.duration = until - from;
+                return self.apply_in_place(Edit::Overwrite { at: from, node }, media);
             }
             Edit::Attach { at, lane, node } => {
                 let at = self.on_grid(at);
