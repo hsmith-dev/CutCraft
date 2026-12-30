@@ -839,7 +839,12 @@ fn effects_change_a_node_s_picture_each_in_its_own_way() {
     assert!(dark.rgba[middle].abs_diff(plain.rgba[middle]) <= 1, "the middle stays");
 
     // What is not an effect, or too many of them, is refused.
-    for effects in [vec![Effect::Blur { amount: 2.0 }], vec![Effect::Vignette { amount: f64::NAN }], vec![Effect::Invert; 9]] {
+    // Masked to its right half, the picture keeps what is there and loses the letters on the left.
+    let half = Effect::Mask { square: true, x: 0.25, y: 0.0, width: 0.5, height: 1.0, feather: 0.0, outside: false };
+    let (masked_left, masked_right) = halves(&with(vec![half]));
+    assert!(masked_left < left / 20 && near(masked_right as f64, right as f64, 0.05), "{masked_left} of {left}, {masked_right} of {right}");
+    let bad_mask = Effect::Mask { square: true, x: 3.0, y: 0.0, width: 0.5, height: 1.0, feather: 0.0, outside: false };
+    for effects in [vec![Effect::Blur { amount: 2.0 }], vec![Effect::Vignette { amount: f64::NAN }], vec![Effect::Invert; 9], vec![bad_mask]] {
         assert_eq!(cut.apply(Edit::SetEffects { id, effects }, &MediaLengths::new()), Err(cutcraft_doc::EditError::BadValue));
     }
 }

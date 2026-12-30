@@ -1351,6 +1351,39 @@ impl CutCraft {
                         gone = Some(index);
                     }
                 });
+                // The effects with more than one setting have them underneath, each a small number with its name.
+                let number = |ui: &mut Ui, value: &mut f64, name: &str, range: std::ops::RangeInclusive<f64>, hint: &str| {
+                    ui.label(name);
+                    ui.add(egui::DragValue::new(value).range(range).speed(0.01).fixed_decimals(2)).on_hover_text(hint).changed()
+                };
+                match effect {
+                    Effect::Key { colour, reach, soft } => {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.color_edit_button_srgb(colour).on_hover_text("The colour that is taken away").changed() {
+                                changed = true;
+                            }
+                            changed |= number(ui, reach, "Reach", 0.0..=1.0, "How far from that colour a colour may be and still go");
+                            changed |= number(ui, soft, "Soft", 0.0..=1.0, "How gently colours further off than that stay");
+                        });
+                    }
+                    Effect::Mask { square, x, y, width, height, feather, outside } => {
+                        ui.horizontal_wrapped(|ui| {
+                            changed |= number(ui, x, "Across", -1.0..=1.0, "How far the shape's middle is right of the picture's, in picture widths");
+                            changed |= number(ui, y, "Down", -1.0..=1.0, "How far the shape's middle is below the picture's, in picture heights");
+                            changed |= number(ui, width, "Width", 0.01..=2.0, "The shape's width, in picture widths");
+                            changed |= number(ui, height, "Height", 0.01..=2.0, "The shape's height, in picture heights");
+                            changed |= number(ui, feather, "Feather", 0.0..=1.0, "How much of the shape its soft edge takes");
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            let squared = ui.checkbox(square, "Rectangle").on_hover_text("A rectangle, where otherwise the shape is an oval");
+                            let turned = ui.checkbox(outside, "Keep the outside").on_hover_text("Keep what is outside the shape, not what is inside");
+                            if squared.changed() || turned.changed() {
+                                changed = true;
+                            }
+                        });
+                    }
+                    _ => {}
+                }
             }
             if let Some(index) = gone {
                 effects.remove(index);
@@ -1359,7 +1392,15 @@ impl CutCraft {
             if effects.len() < Effect::MOST {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Add");
-                    let kinds = [Effect::Blur { amount: 0.25 }, Effect::Mirror, Effect::Flip, Effect::Invert, Effect::Vignette { amount: 0.5 }];
+                    let kinds = [
+                        Effect::Blur { amount: 0.25 },
+                        Effect::Mirror,
+                        Effect::Flip,
+                        Effect::Invert,
+                        Effect::Vignette { amount: 0.5 },
+                        Effect::Key { colour: [0, 200, 0], reach: 0.3, soft: 0.1 },
+                        Effect::Mask { square: false, x: 0.0, y: 0.0, width: 0.6, height: 0.6, feather: 0.1, outside: false },
+                    ];
                     for effect in kinds {
                         if ui.small_button(effect.name()).clicked() {
                             effects.push(effect);

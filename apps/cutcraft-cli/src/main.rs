@@ -442,7 +442,14 @@ fn examples() -> Vec<Edit> {
         Edit::Fit { from: second, until: second + second + second, node: node.clone() },
         Edit::SetCaptions { captions: vec![cutcraft_doc::Caption { start: second, end: second + second, text: "Hello".into() }] },
         Edit::BurnCaptions { on: true },
-        Edit::SetEffects { id, effects: vec![cutcraft_doc::Effect::Blur { amount: 0.5 }, cutcraft_doc::Effect::Mirror] },
+        Edit::SetEffects {
+            id,
+            effects: vec![
+                cutcraft_doc::Effect::Blur { amount: 0.5 },
+                cutcraft_doc::Effect::Key { colour: [0, 200, 0], reach: 0.3, soft: 0.1 },
+                cutcraft_doc::Effect::Mask { square: false, x: 0.0, y: 0.0, width: 0.6, height: 0.6, feather: 0.1, outside: false },
+            ],
+        },
         Edit::SetTone { id, tone: cutcraft_doc::Tone { pan: -0.5, low_cut: 80.0, mid_db: 3.0, even: 0.5, ..Default::default() } },
         Edit::SetOpacity { id, opacity: 0.5 },
         Edit::SetPlacement { id, placement: cutcraft_doc::Placement { x: 0.25, y: -0.25, scale: 0.5, rotation: 15.0 } },

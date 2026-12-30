@@ -268,6 +268,15 @@ pub enum Effect {
     Invert,
     /// Darker towards the corners: `amount` from 0, which does nothing, to 1, which makes the corners black.
     Vignette { amount: f64 },
+    /// What is of one colour is taken away, so that what is under the node shows there: for something filmed in
+    /// front of a green or blue wall. `reach` is how far from `colour` a colour may be and still go, from 0 to 1;
+    /// over `soft` more than that, also 0 to 1, less and less of it goes. How light a colour is does not count.
+    Key { colour: [u8; 3], reach: f64, soft: f64 },
+    /// Only what is inside a shape stays, or with `outside`, only what is outside it. The shape is an oval or, with
+    /// `square`, a rectangle; `x` and `y` are how far its middle is right of and below the picture's, and `width`
+    /// and `height` its size, all in picture widths and heights. Over `feather` of its size, from 0 to 1, its edge
+    /// goes softly.
+    Mask { square: bool, x: f64, y: f64, width: f64, height: f64, feather: f64, outside: bool },
 }
 
 impl Effect {
@@ -282,6 +291,8 @@ impl Effect {
             Effect::Flip => "Flip",
             Effect::Invert => "Invert",
             Effect::Vignette { .. } => "Vignette",
+            Effect::Key { .. } => "Colour key",
+            Effect::Mask { .. } => "Mask",
         }
     }
 
@@ -289,6 +300,12 @@ impl Effect {
     pub fn is_valid(&self) -> bool {
         match self {
             Effect::Blur { amount } | Effect::Vignette { amount } => (0.0..=1.0).contains(amount),
+            Effect::Key { reach, soft, .. } => (0.0..=1.0).contains(reach) && (0.0..=1.0).contains(soft),
+            Effect::Mask { x, y, width, height, feather, .. } => {
+                [x, y].iter().all(|value| (-1.0..=1.0).contains(*value))
+                    && [width, height].iter().all(|value| (0.01..=2.0).contains(*value))
+                    && (0.0..=1.0).contains(feather)
+            }
             Effect::Mirror | Effect::Flip | Effect::Invert => true,
         }
     }
