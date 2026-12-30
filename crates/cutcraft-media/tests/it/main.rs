@@ -80,3 +80,33 @@ fn a_still_is_one_picture_at_every_time() {
     assert!(probe(&png).is_err());
     let _ = std::fs::remove_file(png);
 }
+
+#[test]
+fn recordings_of_one_moment_are_lined_up_by_their_sound() {
+    // One stretch of noise, as three recorders heard it: each from another moment, at another level, with noise of
+    // its own, and one at another rate.
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut noise = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 40) as f32 / (1u64 << 23) as f32 - 1.0
+    };
+    let rate = 16_000u32;
+    let scene: Vec<f32> = (0..rate * 6).map(|_| noise()).collect();
+    let mut heard =
+        |from: f64, level: f32| scene[(from * f64::from(rate)) as usize..].iter().map(|sample| sample * level + noise() * 0.2).collect::<Vec<f32>>();
+    let (a, b, c) = (heard(0.5, 0.8), heard(0.0, 0.3), heard(1.25, 0.6));
+    // The third at half the rate: every second sample.
+    let c_slow: Vec<f32> = c.iter().step_by(2).copied().collect();
+    let (a, b, c) = (vec![a.clone(), a], vec![b], vec![c_slow]);
+    let found = cutcraft_media::lined_up(&[(&a, rate), (&b, rate), (&c, rate / 2)]).unwrap();
+    // The last to start is the third, 1.25 s into the scene: the others are that much less their own start into theirs.
+    for (found, expected) in found.iter().zip([0.75, 1.25, 0.0]) {
+        assert!((found - expected).abs() < 0.002, "{found} for {expected}");
+    }
+    // Sound that is not the same sound is not lined up with a guess.
+    let other: Vec<f32> = (0..rate * 4).map(|_| noise()).collect();
+    assert!(cutcraft_media::lined_up(&[(&a, rate), (&[other], rate)]).is_err());
+    assert!(cutcraft_media::files_lined_up(&[std::path::Path::new("no-such-file.wav")]).is_err());
+}

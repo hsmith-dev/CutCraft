@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 craft-audio = { workspace = true }
+craft-audio-dsp = { workspace = true }
 craft-frame = { workspace = true }
 craft-jpeg = { workspace = true }
 craft-png = { workspace = true }

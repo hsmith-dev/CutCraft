@@ -825,8 +825,27 @@ impl CutCraft {
     }
 
     /// Groups the media picked on the shelf as angles, each from its start, and chooses the group.
-    fn group(&mut self, event: usize) {
-        let angles: Vec<Angle> = self.grouping.iter().map(|asset| Angle { asset: *asset, offset: Tick::ZERO }).collect();
+    fn group(&mut self, event: usize, by_sound: bool) {
+        let mut offsets = vec![0.0; self.grouping.len()];
+        if by_sound {
+            // Each one's file is read whole and heard against the first: the window waits while it is.
+            let library = self.document.library();
+            let files: Option<Vec<&str>> =
+                self.grouping.iter().map(|id| library.events.get(event)?.asset(*id).filter(|asset| asset.audio.is_some())?.path.as_deref()).collect();
+            let found = match files {
+                Some(files) => cutcraft_media::files_lined_up(&files.iter().map(std::path::Path::new).collect::<Vec<_>>()),
+                None => Err("each must have a file with sound".to_string()),
+            };
+            match found {
+                Ok(found) => offsets = found,
+                Err(why) => {
+                    self.status = format!("Not lined up by sound: {why}. Group them, and set where each starts by hand.");
+                    return;
+                }
+            }
+        }
+        let angles = self.grouping.iter().zip(&offsets).map(|(asset, offset)| Angle { asset: *asset, offset: Tick::from_seconds_f64(*offset) });
+        let angles: Vec<Angle> = angles.collect();
         let made = self.document.change(|library| {
             let id = library.take_asset_id();
             let into = library.events.get_mut(event)?;
@@ -837,7 +856,12 @@ impl CutCraft {
             Some(id) => {
                 self.asset = Some(id);
                 self.grouping.clear();
-                self.status = "Grouped. Set where each angle starts to line them up; a node on the group chooses its angle in its settings.".into();
+                self.status = if by_sound {
+                    let starts: Vec<String> = offsets.iter().map(|offset| format!("{offset:.2} s")).collect();
+                    format!("Grouped, lined up by sound: the angles start {} into their media.", starts.join(", "))
+                } else {
+                    "Grouped. Set where each angle starts to line them up; a node on the group chooses its angle in its settings.".into()
+                };
             }
             None => self.status = "Those could not be grouped: each must be media of this event, and not itself a group.".into(),
         }
@@ -869,7 +893,7 @@ impl CutCraft {
         let mut nested: Option<SequenceRef> = None;
         let mut sorted: Option<Sorting> = None;
         let mut lined_up: Option<(usize, AssetId, usize, Tick)> = None;
-        let mut grouped: Option<usize> = None;
+        let mut grouped: Option<(usize, bool)> = None;
         let mut hidden = 0;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (event_index, event) in library.events.iter().enumerate() {
@@ -993,7 +1017,14 @@ impl CutCraft {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(format!("Angles: {}", names.join(", ")));
                             if ui.small_button("Group").on_hover_text("Make media of these as angles of one moment").clicked() {
-                                grouped = Some(event_index);
+                                grouped = Some((event_index, false));
+                            }
+                            let by_sound = ui.small_button("Group by sound");
+                            if by_sound
+                                .on_hover_text("Group them, lined up by what their sound has in common. The window waits while they are heard")
+                                .clicked()
+                            {
+                                grouped = Some((event_index, true));
                             }
                             if ui.small_button("Clear").clicked() {
                                 self.grouping.clear();
@@ -1026,8 +1057,8 @@ impl CutCraft {
                 }
             });
         }
-        if let Some(event) = grouped {
-            self.group(event);
+        if let Some((event, by_sound)) = grouped {
+            self.group(event, by_sound);
         }
         if let Some((event, id, rating, keywords)) = sorted {
             self.document.change(|library| {
@@ -2157,7 +2188,7 @@ mod tests {
         app.grouping = picked.clone();
         let has = |app: &mut CutCraft, word: &str| written(app, &context).iter().any(|(_, text)| text.contains(word));
         assert!(has(&mut app, "Angles: Wide, Close"), "what is picked is listed before it is grouped");
-        app.group(0);
+        app.group(0, false);
         let group = app.document.library().events[0].assets.last().unwrap().clone();
         assert_eq!(group.angles.iter().map(|angle| angle.asset).collect::<Vec<_>>(), picked);
         assert!(app.grouping.is_empty() && app.asset == Some(group.id), "{}", app.status);
@@ -2169,7 +2200,7 @@ mod tests {
         // A group is not an angle of another.
         app.document.redo();
         app.grouping = vec![group.id];
-        app.group(0);
+        app.group(0, false);
         assert!(app.status.contains("could not be grouped"), "{}", app.status);
     }
 
@@ -2409,6 +2440,38 @@ mod tests {
         }
         assert_eq!(media(&app).path, Some(made::movie().display().to_string()));
         assert!(!written(&mut app, &context).iter().any(|(_, text)| text.contains("(no file)")));
+    }
+
+    /// Grouped by sound, a movie and a sound file that hold the same tone from their starts are lined up start to
+    /// start; media with no sound to hear is not grouped on a guess.
+    #[test]
+    fn media_is_grouped_lined_up_by_its_sound_or_not_at_all() {
+        let mut app = CutCraft::open(None);
+        app.add_media_at(&made::movie().display().to_string());
+        app.add_media_at(&made::tone().display().to_string());
+        let ids: Vec<AssetId> = app.document.library().events[0].assets.iter().map(|asset| asset.id).collect();
+        assert_eq!(ids.len(), 2, "{}", app.status);
+        // With one of them silent, there is nothing to line it up by.
+        let silent = app.document.change(|library| {
+            let id = library.take_asset_id();
+            let mut copy = library.events[0].assets[0].clone();
+            (copy.id, copy.audio) = (id, None);
+            library.events[0].assets.push(copy);
+            id
+        });
+        app.grouping = vec![ids[0], silent];
+        app.group(0, true);
+        assert!(app.status.starts_with("Not lined up by sound"), "{}", app.status);
+        assert_eq!(app.document.library().events[0].assets.len(), 3);
+        assert_eq!(app.grouping.len(), 2, "what was picked is still picked, to group by hand");
+
+        app.grouping = ids;
+        app.group(0, true);
+        assert!(app.status.starts_with("Grouped, lined up by sound"), "{}", app.status);
+        let group = app.document.library().events[0].assets.last().unwrap().clone();
+        assert_eq!(group.angles.len(), 2);
+        let frame = Tick::from_seconds_f64(1.0 / 24.0);
+        assert!(group.angles.iter().all(|angle| angle.offset < frame), "{:?}", group.angles);
     }
 
     /// A node of a movie in the sequence view gets its small picture and the shape of its sound, without being asked.

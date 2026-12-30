@@ -2531,6 +2531,7 @@ name = "cutcraft-media"
 version = "0.1.0"
 dependencies = [
  "craft-audio",
+ "craft-audio-dsp",
  "craft-frame",
  "craft-jpeg",
  "craft-media",

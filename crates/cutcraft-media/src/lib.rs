@@ -346,3 +346,46 @@ pub fn sound(path: &Path) -> Result<Sound, MediaError> {
     }
     Ok(sound)
 }
+
+/// How far into each recording of the same moment the stretch they all hold begins, in seconds, found by their
+/// sound: the first recording is what the others are heard against. Each is its channels and its sample rate.
+/// An error names the recording, by its place, whose sound is not clearly the same as the first one's.
+pub fn lined_up(recordings: &[(&[Vec<f32>], u32)]) -> Result<Vec<f64>, String> {
+    use craft_audio_dsp::sync;
+    let mono = |channels: &[Vec<f32>]| sync::mixdown(&channels.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let Some((first, rate)) = recordings.first().map(|(channels, rate)| (mono(channels), (*rate).max(1))) else { return Ok(Vec::new()) };
+    // How long after the first recording started each one started.
+    let mut later = vec![0.0f64];
+    for (place, (channels, own_rate)) in recordings.iter().enumerate().skip(1) {
+        let mut heard = mono(channels);
+        if *own_rate != rate {
+            // At the first one's rate, each sample from between the two nearest of its own.
+            let step = f64::from((*own_rate).max(1)) / f64::from(rate);
+            let count = (heard.len() as f64 / step) as usize;
+            let at = |index: usize| {
+                let position = index as f64 * step;
+                let (from, part) = (position.floor() as usize, (position - position.floor()) as f32);
+                let (a, b) = (heard.get(from).copied().unwrap_or(0.0), heard.get(from + 1).copied().unwrap_or(0.0));
+                a + (b - a) * part
+            };
+            heard = (0..count).map(at).collect();
+        }
+        match sync::find_offset(&first, &heard, rate, &sync::SyncOptions::default()) {
+            Some(found) if found.reliable() => later.push(found.lag_fine / f64::from(rate)),
+            _ => return Err(format!("the sound of recording {} is not clearly the same as the first one's", place + 1)),
+        }
+    }
+    // The stretch they all hold begins when the last of them starts.
+    let last = later.iter().copied().fold(f64::MIN, f64::max);
+    Ok(later.iter().map(|started| last - started).collect())
+}
+
+/// [`lined_up`] for files: how far into each file the stretch they all hold begins, in seconds.
+pub fn files_lined_up(paths: &[&Path]) -> Result<Vec<f64>, String> {
+    let mut sounds = Vec::new();
+    for path in paths {
+        sounds.push(sound(path).map_err(|error| format!("{}: {error}", path.display()))?);
+    }
+    let recordings: Vec<(&[Vec<f32>], u32)> = sounds.iter().map(|sound| (sound.channels.as_slice(), sound.sample_rate)).collect();
+    lined_up(&recordings).map_err(|error| format!("{error} ({})", paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")))
+}

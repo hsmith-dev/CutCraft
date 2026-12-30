@@ -142,12 +142,17 @@ impl Agent {
                 let (_, mut library) = self.library(args)?;
                 let numbers = |key: &str| args[key].as_array().map(|list| list.iter().map(Value::as_f64).collect::<Option<Vec<f64>>>());
                 let Some(Some(media)) = numbers("media") else { return Err("`media` must be a list of media numbers".into()) };
+                let media: Vec<u64> = media.into_iter().map(|number| number as u64).collect();
                 let offsets = match numbers("offsets") {
+                    None if args["bySound"] == true => {
+                        let allowed = |path: &Path| self.roots.check(path, Access::Read).map(|_| ()).map_err(|error| error.to_string());
+                        super::by_sound_of(&library, index(args, "event")?, &media, allowed)?
+                    }
                     None => Vec::new(),
+                    Some(_) if args["bySound"] == true => return Err("give `offsets` or `bySound`, not both".into()),
                     Some(Some(offsets)) => offsets,
                     Some(None) => return Err("`offsets` must be a list of numbers of seconds".into()),
                 };
-                let media: Vec<u64> = media.into_iter().map(|number| number as u64).collect();
                 let id = super::group(&mut library, index(args, "event")?, args["name"].as_str().unwrap_or("Angles"), &media, &offsets)?;
                 self.keep(args, &library)?;
                 text(format!("media {}", id.0))
@@ -384,6 +389,7 @@ impl Tools for Agent {
                         "name": string("The group's name"),
                         "media": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 1, "description": "The media numbers to group, from `library_info`"},
                         "offsets": {"type": "array", "items": {"type": "number", "minimum": 0}, "description": "How many seconds into each piece of media the group starts, in the same order: what lines them up. 0 for those left out"},
+                        "bySound": {"type": "boolean", "description": "Line the media up by its sound instead of `offsets`: for recordings of the same moment that all have sound. Refused when the sound is not clearly the same"},
                         "event": place("event"),
                     }),
                     &["library", "media"],
@@ -571,6 +577,9 @@ mod tests {
         let (failed, text, _) = call("group_media", json!({"library": library, "name": "Scene", "media": [id.0, id.0], "offsets": [0, 0.5]}));
         assert!(!failed && text.starts_with("media "), "{text}");
         assert!(call("group_media", json!({"library": library, "media": [999]})).0);
+        // Lined up by sound, a file outside the roots is not read.
+        let (failed, text, _) = call("group_media", json!({"library": library, "media": [id.0, id.0], "bySound": true}));
+        assert!(failed && text.contains("Secret"), "{text}");
         assert!(call("group_media", json!({"library": library, "media": [id.0], "offsets": [30]})).0, "past the media's end");
         let kept = &super::super::read(Path::new(library)).unwrap().events[0].assets[0];
         assert_eq!((kept.rating, kept.keywords.len()), (cutcraft_doc::Rating::Rejected, 2));

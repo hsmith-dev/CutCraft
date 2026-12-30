@@ -83,8 +83,11 @@ enum Command {
         media: Vec<u64>,
         /// How many seconds into each piece of media the group starts, in the same order, with commas between:
         /// what lines them up. All 0 when left out.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "by_sound")]
         offsets: Option<String>,
+        /// Line the media up by its sound instead: for recordings of the same moment that all have sound.
+        #[arg(long)]
+        by_sound: bool,
         #[arg(long, default_value_t = 0)]
         event: usize,
     },
@@ -239,6 +242,22 @@ fn group(library: &mut Library, event: usize, name: &str, media: &[u64], offsets
     into.group_media(id, name, angles).ok_or_else(|| {
         "the media could not be grouped: each must be media of the event that is not itself a group, and all must have a moment in common".to_string()
     })
+}
+
+/// How many seconds into each piece of `media` the stretch they all hold begins, found by their sound. `allowed`
+/// is asked about each file before it is read.
+fn by_sound_of(library: &Library, event: usize, media: &[u64], allowed: impl Fn(&Path) -> Result<(), String>) -> Result<Vec<f64>, String> {
+    let Some(event) = library.events.get(event) else { return Err(format!("the library has no event {event}")) };
+    let mut files = Vec::new();
+    for number in media {
+        let Some(asset) = event.asset(cutcraft_doc::AssetId(*number)) else { return Err(format!("the event has no media {number}")) };
+        let Some(path) = asset.path.as_deref().filter(|_| asset.audio.is_some()) else {
+            return Err(format!("\"{}\" has no file with sound to line it up by", asset.name));
+        };
+        allowed(Path::new(path))?;
+        files.push(Path::new(path));
+    }
+    cutcraft_media::files_lined_up(&files)
 }
 
 /// Marks media of `event` as the words say, and says how it is marked now.
@@ -451,9 +470,14 @@ fn run(cli: Cli) -> Result<(), String> {
             println!("{}", relink(into, media, &file)?);
             write(&library, &loaded)
         }
-        Command::Group { library, name, media, offsets, event } => {
+        Command::Group { library, name, media, offsets, by_sound, event } => {
             let mut loaded = read(&library)?;
             let offsets = match offsets {
+                None if by_sound => {
+                    let found = by_sound_of(&loaded, event, &media, |_| Ok(()))?;
+                    println!("offsets {}", found.iter().map(|offset| format!("{offset:.3}")).collect::<Vec<_>>().join(","));
+                    found
+                }
                 None => Vec::new(),
                 Some(text) => text
                     .split(',')
