@@ -289,14 +289,25 @@ impl Viewer {
             let (asks, asked) = mpsc::channel::<Ask>();
             let (made, frames) = mpsc::channel();
             std::thread::spawn(move || {
-                let mut renderer = Renderer::new();
-                while let Ok(mut ask) = asked.recv() {
+                // Frames are kept once made, up to this many bytes of picture.
+                let mut cache = crate::cache::Cache::new(512 << 20);
+                loop {
+                    // With nothing asked for, the frames likely to be asked for next are made.
+                    let mut ask = match asked.try_recv() {
+                        Ok(ask) => ask,
+                        Err(mpsc::TryRecvError::Disconnected) => break,
+                        Err(mpsc::TryRecvError::Empty) if cache.ahead() => continue,
+                        Err(mpsc::TryRecvError::Empty) => match asked.recv() {
+                            Ok(ask) => ask,
+                            Err(_) => break,
+                        },
+                    };
                     // Only the newest frame asked for is worth making.
                     while let Ok(newer) = asked.try_recv() {
                         ask = newer;
                     }
                     let (event, wanted, context) = ask;
-                    let frame = renderer.frame_within(&event, &wanted.sequence, wanted.time, wanted.wide);
+                    let frame = cache.frame(&event, &wanted.sequence, wanted.time, wanted.wide);
                     if made.send((wanted, frame)).is_err() {
                         break;
                     }
