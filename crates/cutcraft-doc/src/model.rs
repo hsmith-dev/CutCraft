@@ -64,6 +64,31 @@ pub struct Asset {
     pub sequence: Option<usize>,
 }
 
+impl Asset {
+    /// The keywords in text someone typed: what is between its commas, without the space around each, each once.
+    /// The longest and the latest of too many are left out.
+    pub fn keywords_of(text: &str) -> Vec<String> {
+        let mut keywords: Vec<String> = Vec::new();
+        for word in text.split(',').map(str::trim) {
+            let known = keywords.iter().any(|have| have.to_lowercase() == word.to_lowercase());
+            if !word.is_empty() && word.chars().count() <= 64 && !known && keywords.len() < 32 {
+                keywords.push(word.to_string());
+            }
+        }
+        keywords
+    }
+
+    /// Whether a search finds this media: each of its words is in the media's name or in one of its keywords,
+    /// in capitals or not. An empty search finds everything.
+    pub fn found_by(&self, search: &str) -> bool {
+        let name = self.name.to_lowercase();
+        search
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .all(|word| name.contains(&word) || self.keywords.iter().any(|have| have.to_lowercase().contains(&word)))
+    }
+}
+
 /// The picture and sound a sequence is made in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -706,6 +731,16 @@ impl Event {
     pub fn media_lengths(&self) -> std::collections::BTreeMap<AssetId, Tick> {
         let length = |asset: &Asset| asset.sequence.and_then(|index| self.sequences.get(index)).map_or(asset.duration, Sequence::duration);
         self.assets.iter().map(|asset| (asset.id, length(asset))).collect()
+    }
+
+    /// Marks media while sorting it: a rating, keywords, or both. `false` if the event has no such media.
+    pub fn sort_media(&mut self, id: AssetId, rating: Option<Rating>, keywords: Option<Vec<String>>) -> bool {
+        let Some(asset) = self.assets.iter_mut().find(|asset| asset.id == id) else { return false };
+        asset.rating = rating.unwrap_or(asset.rating);
+        if let Some(keywords) = keywords {
+            asset.keywords = keywords;
+        }
+        true
     }
 
     /// Media that is the sequence at `index`, made if the event has none yet. `None` if there is no such sequence.

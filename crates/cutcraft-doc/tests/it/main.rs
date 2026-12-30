@@ -552,3 +552,25 @@ fn a_node_playing_backwards_keeps_the_same_media_under_cuts_and_trims() {
         assert_eq!(back, sequence.spine.iter().map(|node| node.backwards).collect::<Vec<_>>(), "{document:?}");
     }
 }
+
+#[test]
+fn media_is_marked_and_found_by_its_name_and_keywords() {
+    let mut library = library();
+    let event = &mut library.events[0];
+    let words = Asset::keywords_of(" Night ,rain,, night,  a street at dusk ");
+    assert_eq!(words, ["Night", "rain", "a street at dusk"], "each once, without the space around it");
+    assert!(Asset::keywords_of(&"word,".repeat(500)).len() < 500 && Asset::keywords_of(&"x".repeat(5000)).is_empty());
+    assert!(event.sort_media(A, None, Some(words)));
+    assert_eq!(event.assets[0].rating, cutcraft_doc::Rating::Unrated, "keywords alone leave the rating");
+    assert!(event.sort_media(A, Some(cutcraft_doc::Rating::Favorite), None));
+    assert_eq!(event.assets[0].keywords.len(), 3, "and a rating alone leaves the keywords");
+    assert!(!event.sort_media(AssetId(99), Some(cutcraft_doc::Rating::Rejected), None));
+    let asset = &event.assets[0];
+    // Every word of the search has to be in the name or a keyword; capitals do not matter.
+    for (search, found) in [("", true), ("NIGHT", true), ("take1 rain", true), ("dusk street", true), ("rain snow", false), ("day", false)] {
+        assert_eq!(asset.found_by(search), found, "{search:?}");
+    }
+    // The marks are kept in the library file.
+    let read = Library::from_json(&library.to_json().unwrap()).unwrap();
+    assert_eq!(read.events[0].assets[0], library.events[0].assets[0]);
+}

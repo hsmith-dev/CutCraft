@@ -15,8 +15,8 @@ use craft::ui::shell::app::ShellApp;
 use craft_timeline::Report;
 use cutcraft_doc::interchange::{self, Document as TimelineDocument};
 use cutcraft_doc::{
-    Align, Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Event, Format, Keyframe, Level, Library, Node, NodeId, Sequence, SequenceRef,
-    Take, Tick, Transition, VideoInfo,
+    Align, Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Event, Format, Keyframe, Level, Library, Node, NodeId, Rating, Sequence,
+    SequenceRef, Take, Tick, Transition, VideoInfo,
 };
 use cutcraft_render::{Delivery, Quality, Renderer};
 use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -37,6 +37,12 @@ pub struct CutCraft {
     /// The part of each piece of media that goes into a sequence, where one has been marked: from and to, in the
     /// media's own time.
     marked: std::collections::HashMap<AssetId, (Tick, Tick)>,
+    /// The words the shelf's media must have in its name or keywords to be listed.
+    find: String,
+    /// Whether the shelf leaves out media marked as rejected.
+    hide_rejected: bool,
+    /// The keywords being typed for a piece of media, as typed.
+    keywords: Option<(AssetId, String)>,
     node: Option<NodeId>,
     playhead: Tick,
     /// Points per second.
@@ -93,6 +99,9 @@ const MEDIA_FILES: [&str; 12] = ["mp4", "m4v", "mov", "m4a", "3gp", "png", "jpg"
 fn read_library(path: &std::path::Path) -> Result<Library, String> {
     std::fs::read_to_string(path).map_err(|error| error.to_string()).and_then(|text| Library::from_json(&text).map_err(|error| error.to_string()))
 }
+
+/// Media to mark, from the shelf: its event, itself, and the rating or the keywords to give it.
+type Sorting = (usize, AssetId, Option<Rating>, Option<Vec<String>>);
 
 /// The movies the window writes: a name, how closely the picture is kept, and what the sequence's width is divided by.
 const MOVIES: [(&str, Quality, u32); 4] = [
@@ -352,6 +361,9 @@ impl CutCraft {
             exporting: None,
             viewer: Viewer::default(),
             marked: Default::default(),
+            find: String::new(),
+            hide_rejected: false,
+            keywords: None,
             scope: None,
             choosers: Dialogs::new(Wake::none()),
         }
@@ -707,8 +719,15 @@ impl CutCraft {
             let path = self.media_path.clone();
             self.add_media_at(&path);
         }
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.find).desired_width(110.0).hint_text("Find media"))
+                .on_hover_text("Lists only the media with these words in its name or keywords");
+            ui.checkbox(&mut self.hide_rejected, "Hide rejected");
+        });
         let library = self.document.library().clone();
         let mut nested: Option<SequenceRef> = None;
+        let mut sorted: Option<Sorting> = None;
+        let mut hidden = 0;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (event_index, event) in library.events.iter().enumerate() {
                 let lengths = event.media_lengths();
@@ -736,11 +755,43 @@ impl CutCraft {
                             "♪"
                         };
                         let chosen = self.at.event == event_index && self.asset == Some(asset.id);
+                        if !asset.found_by(&self.find) || (self.hide_rejected && asset.rating == Rating::Rejected) {
+                            hidden += 1;
+                            continue;
+                        }
+                        let kind = match asset.rating {
+                            Rating::Unrated => kind.to_string(),
+                            Rating::Favorite => format!("★ {kind}"),
+                            Rating::Rejected => format!("✕ {kind}"),
+                        };
                         let length = lengths.get(&asset.id).copied().unwrap_or(asset.duration).seconds();
                         if ui.selectable_label(chosen, format!("{kind} {}  {length:.1} s", asset.name)).clicked() {
                             self.asset = Some(asset.id);
                         }
                         if chosen {
+                            ui.horizontal(|ui| {
+                                let mut rating = asset.rating;
+                                for (name, value) in [("Favourite", Rating::Favorite), ("Rejected", Rating::Rejected)] {
+                                    if ui.selectable_label(rating == value, name).clicked() {
+                                        rating = if rating == value { Rating::Unrated } else { value };
+                                    }
+                                }
+                                if rating != asset.rating {
+                                    sorted = Some((event_index, asset.id, Some(rating), None));
+                                }
+                            });
+                            // While it is typed in, the text is kept as typed: a comma at its end would otherwise go.
+                            let mut words = match &self.keywords {
+                                Some((id, words)) if *id == asset.id => words.clone(),
+                                _ => asset.keywords.join(", "),
+                            };
+                            let typed = ui.add(egui::TextEdit::singleline(&mut words).hint_text("Keywords, with commas"));
+                            if typed.changed() {
+                                sorted = Some((event_index, asset.id, None, Some(Asset::keywords_of(&words))));
+                                self.keywords = Some((asset.id, words));
+                            } else if !typed.has_focus() && self.keywords.as_ref().is_some_and(|(id, _)| *id == asset.id) {
+                                self.keywords = None;
+                            }
                             // The part of the chosen media that Append, Insert and the rest put in the sequence.
                             let whole = lengths.get(&asset.id).copied().unwrap_or(asset.duration);
                             let (from, to) = self.marked.get(&asset.id).copied().unwrap_or_else(|| unmarked(asset, whole));
@@ -770,9 +821,19 @@ impl CutCraft {
                     }
                 });
             }
+            if hidden > 0 {
+                ui.weak(format!("{hidden} not listed: not found, or rejected"));
+            }
         });
         if let Some(at) = nested {
             self.nest(at);
+        }
+        if let Some((event, id, rating, keywords)) = sorted {
+            self.document.change(|library| {
+                if let Some(event) = library.events.get_mut(event) {
+                    event.sort_media(id, rating, keywords);
+                }
+            });
         }
     }
 
@@ -1576,6 +1637,40 @@ mod tests {
             output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut out));
         }
         out
+    }
+
+    #[test]
+    fn the_shelf_lists_the_media_a_search_finds_and_leaves_out_what_is_rejected() {
+        let mut app = CutCraft::open(None);
+        app.document.change(|library| {
+            for (name, keyword, rating) in [("Harbour", "night", Rating::Favorite), ("Market", "day", Rating::Rejected)] {
+                let id = library.take_asset_id();
+                library.events[0].assets.push(Asset {
+                    id,
+                    name: name.into(),
+                    path: None,
+                    duration: Tick::from_seconds_f64(4.0),
+                    video: None,
+                    audio: Some(AudioInfo { sample_rate: 48_000, channels: 2 }),
+                    keywords: vec![keyword.into()],
+                    rating,
+                    sequence: None,
+                });
+            }
+        });
+        let context = egui::Context::default();
+        let listed = |app: &mut CutCraft| {
+            let all = written(app, &context);
+            ["Harbour", "Market"].map(|name| all.iter().any(|(_, text)| text.contains(name)))
+        };
+        assert_eq!(listed(&mut app), [true, true]);
+        app.find = "NIGHT".into();
+        assert_eq!(listed(&mut app), [true, false], "found by a keyword, in capitals or not");
+        app.find.clear();
+        app.hide_rejected = true;
+        assert_eq!(listed(&mut app), [true, false]);
+        // What is left out is counted, so nobody thinks it has gone.
+        assert!(written(&mut app, &context).iter().any(|(_, text)| text.contains("1 not listed")));
     }
 
     /// The window without a screen: it shows the sequence's nodes, and a selected node's settings, inside the window.

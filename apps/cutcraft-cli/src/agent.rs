@@ -122,6 +122,13 @@ impl Agent {
                 self.keep(args, &library)?;
                 text(format!("media {} ({:.2} s)", id.0, duration.seconds()))
             }
+            "sort_media" => {
+                let (_, mut library) = self.library(args)?;
+                let Some(media) = args["media"].as_u64() else { return Err("`media` must be the media's number".into()) };
+                let said = super::sort(event_mut(&mut library, args)?, media, args["rating"].as_str(), args["keywords"].as_str())?;
+                self.keep(args, &library)?;
+                text(format!("media {media}: {said}"))
+            }
             "sequence_as_media" => {
                 let (_, mut library) = self.library(args)?;
                 let id = library.take_asset_id();
@@ -312,6 +319,22 @@ impl Tools for Agent {
                 Effect::Files,
             ),
             tool(
+                "sort_media",
+                "Sort media",
+                "Mark media as a favourite or rejected, and give it keywords to find it by. Replies with how it is marked now.",
+                object(
+                    json!({
+                        "library": library(),
+                        "media": {"type": "integer", "minimum": 0, "description": "The media's number, from `library_info`"},
+                        "event": place("event"),
+                        "rating": string("favourite, rejected or none. Left as it is when left out"),
+                        "keywords": string("All the media's keywords, with commas between them. Left as they are when left out"),
+                    }),
+                    &["library", "media"],
+                ),
+                Effect::Files,
+            ),
+            tool(
                 "sequence_as_media",
                 "Sequence as media",
                 "Make a sequence usable as media in the other sequences of its event. Replies with the media's number.",
@@ -477,6 +500,15 @@ mod tests {
         super::super::write(Path::new(library), &named).unwrap();
         let (failed, text, _) = call("frame", json!({"library": library}));
         assert!(failed && text.contains("Secret"), "{text}");
+        // Media is marked by its number; what cannot be done is said, and marks nothing.
+        let (failed, text, _) =
+            call("sort_media", json!({"library": library, "media": id.0, "rating": "rejected", "keywords": "night, , Night, rain"}));
+        assert!(!failed && text.contains("rejected") && text.contains("night, rain"), "{text}");
+        assert!(call("sort_media", json!({"library": library, "media": id.0, "rating": "splendid"})).0);
+        assert!(call("sort_media", json!({"library": library, "media": 999, "rating": "favourite"})).0);
+        assert!(call("sort_media", json!({"library": library, "media": id.0})).0);
+        let kept = &super::super::read(Path::new(library)).unwrap().events[0].assets[0];
+        assert_eq!((kept.rating, kept.keywords.len()), (cutcraft_doc::Rating::Rejected, 2));
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1, "nothing was written outside");
         let _ = std::fs::remove_dir_all(&base);
     }

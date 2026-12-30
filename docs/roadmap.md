@@ -10,7 +10,7 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Library | Sound files (WAV, AIFF, MP3) as media | Done |
 | Library | Still pictures (8-bit PNG, JPEG) as media | Done; a still counts as an hour of media, and is decoded whole when it is added |
 | Library | Other containers (Matroska, MXF, AVI, transport streams), other still formats | Not started (`craft-media`) |
-| Library | Keywords, favourite and rejected ratings, filtered collections | Model only: stored, no interface |
+| Library | Media marked as a favourite or rejected, with keywords, and found by them | Done: marked on the shelf, from the command line (`sort`) and by an agent; the shelf lists what a search of names and keywords finds, and can leave out what is rejected. Marks are for whole media, not parts of it, and no search is kept as a collection |
 | Sequence | Trackless spine that ripples; gaps as nodes; nodes attached in lanes above and below | Built |
 | Sequence | Append, insert, overwrite, attach | Built |
 | Sequence | Delete (ripple), lift (leave a gap), cut at the playhead | Built |
@@ -58,4 +58,4 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Interface | Menus, docking | Not started |
 | Interface | Translation, screen-reader names for the sequence view | Not started |
 | Automation | Every edit as JSON from the command line | Built |
-| Automation | MCP entry point confined to read and write roots | Built: `cutcraft-cli mcp` serves twelve tools over standard input and output: make and read libraries, add media and sequences, every edit, a frame as a picture, movies and timeline documents. It works on library files, not on an open window. Tried by hand with a few requests, and by its trial; not yet with an agent |
+| Automation | MCP entry point confined to read and write roots | Built: `cutcraft-cli mcp` serves thirteen tools over standard input and output: make and read libraries, add and sort media, add sequences, every edit, a frame as a picture, movies and timeline documents. It works on library files, not on an open window. Tried by hand with a few requests, and by its trial; not yet with an agent |

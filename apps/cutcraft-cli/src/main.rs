@@ -49,6 +49,20 @@ enum Command {
         #[arg(long, default_value = "24")]
         rate: String,
     },
+    /// Mark media while sorting it: as a favourite or rejected, and with keywords to find it by.
+    Sort {
+        library: PathBuf,
+        /// The media's number, as `info` prints it.
+        media: u64,
+        #[arg(long, default_value_t = 0)]
+        event: usize,
+        /// favourite, rejected or none.
+        #[arg(long)]
+        rating: Option<String>,
+        /// The media's keywords, with commas between them. An empty text takes them all away.
+        #[arg(long)]
+        keywords: Option<String>,
+    },
     /// Make a sequence usable as media in the other sequences of its event, and print the media's number.
     Nest {
         library: PathBuf,
@@ -185,6 +199,35 @@ fn print_report(report: &Report) {
     }
 }
 
+/// Marks media of `event` as the words say, and says how it is marked now.
+fn sort(event: &mut Event, media: u64, rating: Option<&str>, keywords: Option<&str>) -> Result<String, String> {
+    let rating = match rating {
+        None => None,
+        Some("favourite" | "favorite") => Some(cutcraft_doc::Rating::Favorite),
+        Some("rejected") => Some(cutcraft_doc::Rating::Rejected),
+        Some("none") => Some(cutcraft_doc::Rating::Unrated),
+        Some(other) => return Err(format!("\"{other}\" is not a rating: favourite, rejected or none")),
+    };
+    if rating.is_none() && keywords.is_none() {
+        return Err("give a rating, keywords, or both".into());
+    }
+    let id = cutcraft_doc::AssetId(media);
+    if !event.sort_media(id, rating, keywords.map(Asset::keywords_of)) {
+        return Err(format!("the event has no media {media}"));
+    }
+    Ok(event.asset(id).map(sorted).unwrap_or_default())
+}
+
+/// How a piece of media is marked, in a few words.
+fn sorted(asset: &Asset) -> String {
+    let rating = match asset.rating {
+        cutcraft_doc::Rating::Unrated => "not rated",
+        cutcraft_doc::Rating::Favorite => "favourite",
+        cutcraft_doc::Rating::Rejected => "rejected",
+    };
+    if asset.keywords.is_empty() { rating.to_string() } else { format!("{rating}, keywords: {}", asset.keywords.join(", ")) }
+}
+
 fn info(library: &Library) {
     println!("{} ({} events)", library.name, library.events.len());
     for (index, event) in library.events.iter().enumerate() {
@@ -192,7 +235,7 @@ fn info(library: &Library) {
         for asset in &event.assets {
             let picture = asset.video.map_or("no picture".to_string(), |video| format!("{}x{} at {}", video.width, video.height, video.rate.label()));
             let sound = asset.audio.map_or("no sound".to_string(), |audio| format!("{} channels", audio.channels));
-            println!("  media {}: {} ({:.2} s, {picture}, {sound})", asset.id.0, asset.name, asset.duration.seconds());
+            println!("  media {}: {} ({:.2} s, {picture}, {sound}; {})", asset.id.0, asset.name, asset.duration.seconds(), sorted(asset));
         }
         for (at, sequence) in event.sequences.iter().enumerate() {
             let format = sequence.format;
@@ -327,6 +370,12 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::AddEvent { library, name } => {
             let mut loaded = read(&library)?;
             loaded.events.push(Event::new(name));
+            write(&library, &loaded)
+        }
+        Command::Sort { library, media, event, rating, keywords } => {
+            let mut loaded = read(&library)?;
+            let Some(into) = loaded.events.get_mut(event) else { return Err(format!("the library has no event {event}")) };
+            println!("{}", sort(into, media, rating.as_deref(), keywords.as_deref())?);
             write(&library, &loaded)
         }
         Command::Nest { library, sequence, event } => {
