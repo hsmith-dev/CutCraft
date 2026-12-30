@@ -1056,13 +1056,15 @@ impl CutCraft {
         let on_spine = self.sequence().is_some_and(|sequence| sequence.spine.iter().skip(1).any(|other| other.id == id));
         if on_spine {
             let mut dissolve = node.dissolve.seconds();
-            ui.horizontal_wrapped(|ui| {
-                for (transition, name) in Transition::ALL.into_iter().zip(["Dissolve", "Wipe", "Slide", "Dip to black"]) {
-                    if ui.selectable_label(node.transition == transition, name).clicked() {
-                        self.edit(Edit::SetTransition { id, transition });
-                    }
+            let mut transition = node.transition;
+            egui::ComboBox::from_id_salt("cutcraft transition").selected_text(transition.name()).show_ui(ui, |ui| {
+                for kind in Transition::ALL {
+                    ui.selectable_value(&mut transition, kind, kind.name());
                 }
             });
+            if transition != node.transition {
+                self.edit(Edit::SetTransition { id, transition });
+            }
             let slider = egui::Slider::new(&mut dissolve, 0.0..=4.0).text("Transition in (s)");
             if ui
                 .add(slider)

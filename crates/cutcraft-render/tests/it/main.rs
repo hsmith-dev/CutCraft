@@ -347,6 +347,31 @@ fn each_way_in_shows_the_new_picture_differently_at_the_cut() {
     let (left, right) = at_cut(Transition::Slide);
     assert!(left == 0 && right > 0, "half way in from the right: {left}, {right}");
     assert_eq!(at_cut(Transition::Dip), (0, 0), "black between the two");
+    let (left, right) = at_cut(Transition::WipeFromRight);
+    assert!(right > whole.1 * 9 / 10 && left < whole.0 / 10, "the right half is uncovered: {left}, {right} of {whole:?}");
+    let (left, right) = at_cut(Transition::SlideFromLeft);
+    assert!(right == 0 && left > 0, "half way in from the left: {left}, {right}");
+
+    // From above and below, with the letters filling the height of the frame: the light in the top and bottom halves.
+    cut.apply(Edit::SetPlacement { id, placement: cutcraft_doc::Placement { scale: 8.0, ..Default::default() } }, &MediaLengths::new()).unwrap();
+    let mut up_and_down = |transition: Transition, time: Tick| {
+        // It may be the one already set.
+        let _ = cut.apply(Edit::SetTransition { id, transition }, &MediaLengths::new());
+        assert_eq!(cut.spine[1].transition, transition);
+        let frame = renderer.frame(&event, &cut, time);
+        let (top, bottom) = frame.rgba.split_at(frame.rgba.len() / 2);
+        (light(top), light(bottom))
+    };
+    let all = up_and_down(Transition::WipeFromTop, Tick::from_seconds_f64(1.5));
+    assert!(all.0 > 0 && all.1 > 0);
+    let (top, bottom) = up_and_down(Transition::WipeFromTop, second);
+    assert!(top > all.0 * 9 / 10 && bottom < all.1 / 10, "the top half is uncovered: {top}, {bottom} of {all:?}");
+    let (top, bottom) = up_and_down(Transition::WipeFromBottom, second);
+    assert!(bottom > all.1 * 9 / 10 && top < all.0 / 10, "the bottom half is uncovered: {top}, {bottom} of {all:?}");
+    let (top, bottom) = up_and_down(Transition::SlideFromTop, second);
+    assert!(top > bottom * 3, "half way in from above: {top}, {bottom}");
+    let (top, bottom) = up_and_down(Transition::SlideFromBottom, second);
+    assert!(bottom > top * 3, "half way in from below: {top}, {bottom}");
 }
 
 #[test]

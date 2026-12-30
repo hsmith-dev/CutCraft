@@ -163,10 +163,49 @@ pub enum Transition {
     Slide,
     /// The one before goes down to black, then this one comes up from it.
     Dip,
+    /// The picture is uncovered from its right edge to its left.
+    WipeFromRight,
+    /// The picture is uncovered from its top edge down.
+    WipeFromTop,
+    /// The picture is uncovered from its bottom edge up.
+    WipeFromBottom,
+    /// The picture slides in from the left.
+    SlideFromLeft,
+    /// The picture slides in from above.
+    SlideFromTop,
+    /// The picture slides in from below.
+    SlideFromBottom,
 }
 
 impl Transition {
-    pub const ALL: [Transition; 4] = [Transition::Dissolve, Transition::Wipe, Transition::Slide, Transition::Dip];
+    pub const ALL: [Transition; 10] = [
+        Transition::Dissolve,
+        Transition::Dip,
+        Transition::Wipe,
+        Transition::WipeFromRight,
+        Transition::WipeFromTop,
+        Transition::WipeFromBottom,
+        Transition::SlideFromLeft,
+        Transition::Slide,
+        Transition::SlideFromTop,
+        Transition::SlideFromBottom,
+    ];
+
+    /// What the transition is called where one is chosen.
+    pub fn name(self) -> &'static str {
+        match self {
+            Transition::Dissolve => "Dissolve",
+            Transition::Dip => "Dip to black",
+            Transition::Wipe => "Wipe from the left",
+            Transition::WipeFromRight => "Wipe from the right",
+            Transition::WipeFromTop => "Wipe from the top",
+            Transition::WipeFromBottom => "Wipe from the bottom",
+            Transition::SlideFromLeft => "Slide from the left",
+            Transition::Slide => "Slide from the right",
+            Transition::SlideFromTop => "Slide from the top",
+            Transition::SlideFromBottom => "Slide from the bottom",
+        }
+    }
 }
 
 /// Where a node's picture is, and how much of what is under it shows, at one moment of the node. Between two
@@ -738,8 +777,9 @@ impl Span<'_> {
         // A dip takes the first half of its time to lose the old picture and the second to bring the new one.
         let picture = match self.node.transition {
             Transition::Dissolve => coming,
-            Transition::Wipe | Transition::Slide => 1.0,
             Transition::Dip => (coming * 2.0 - 1.0).max(0.0),
+            // A wipe or a slide is all there, as far as it has come.
+            _ => 1.0,
         };
         let leaving = if self.leaving == Transition::Dip { (going * 2.0 - 1.0).max(0.0) } else { 1.0 };
         Some((picture * leaving * fades, coming * going * fades))

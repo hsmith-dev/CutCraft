@@ -239,7 +239,13 @@ impl Renderer {
             match node.transition {
                 // What is still covered is cut from the right of what the crop leaves.
                 Transition::Wipe => crop.right += (1.0 - crop.left - crop.right).max(0.0) * yet,
+                Transition::WipeFromRight => crop.left += (1.0 - crop.left - crop.right).max(0.0) * yet,
+                Transition::WipeFromTop => crop.bottom += (1.0 - crop.top - crop.bottom).max(0.0) * yet,
+                Transition::WipeFromBottom => crop.top += (1.0 - crop.top - crop.bottom).max(0.0) * yet,
                 Transition::Slide => placement.x += yet,
+                Transition::SlideFromLeft => placement.x -= yet,
+                Transition::SlideFromTop => placement.y -= yet,
+                Transition::SlideFromBottom => placement.y += yet,
                 Transition::Dissolve | Transition::Dip => {}
             }
             let look = Look { placement, crop, colour: node.colour, opacity: opacity * level };
