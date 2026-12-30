@@ -431,7 +431,7 @@ impl Tools for Agent {
                 object(
                     json!({
                         "library": library(),
-                        "document": string("The file to write, ending in .fcpxml or .otio"),
+                        "document": string("The file to write, ending in .otio, .fcpxml, .xml (XMEML) or .edl (an edit decision list, which keeps little)"),
                         "event": place("event"),
                         "sequence": place("sequence"),
                     }),
@@ -446,7 +446,7 @@ impl Tools for Agent {
                 object(
                     json!({
                         "library": library(),
-                        "document": string("The file to read, ending in .fcpxml or .otio"),
+                        "document": string("The file to read, ending in .otio, .fcpxml or .xml (XMEML)"),
                         "name": string("The new event's name: the file's name when left out"),
                     }),
                     &["library", "document"],

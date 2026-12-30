@@ -36,6 +36,10 @@ const NAMESPACE: &str = "cutcraft";
 pub enum Document {
     Fcpxml,
     Otio,
+    /// The older XML interchange of track-based editors, whose root element is `xmeml`. Files end in `.xml`.
+    Xmeml,
+    /// A CMX 3600 edit decision list. Written, not read; it carries the spine's media and little else.
+    Edl,
 }
 
 impl Document {
@@ -44,6 +48,8 @@ impl Document {
         match DocFormat::from_extension(extension)? {
             DocFormat::Fcpxml => Some(Document::Fcpxml),
             DocFormat::Otio => Some(Document::Otio),
+            DocFormat::Fcp7Xml => Some(Document::Xmeml),
+            DocFormat::Edl => Some(Document::Edl),
             _ => None,
         }
     }
@@ -311,8 +317,11 @@ pub fn write(event: &Event, sequence: &Sequence, document: Document, report: &mu
         xmeml_version: 5,
         fcpxml_version: FcpxmlVersion::default(),
     };
-    if document == Document::Fcpxml {
-        // That document has no place for an application's own data, which is where these are kept.
+    if document == Document::Edl {
+        report.warn("an edit decision list keeps which media plays when on the spine, its speed and its markers, and nothing else".to_string());
+    }
+    if matches!(document, Document::Fcpxml | Document::Xmeml) {
+        // Those documents have no place for an application's own data, which is where these are kept.
         for placed in sequence.placed() {
             let node = placed.node;
             let fades = [node.fade_in, node.fade_out, node.dissolve].iter().any(|time| *time > Tick::ZERO);
@@ -334,8 +343,79 @@ pub fn write(event: &Event, sequence: &Sequence, document: Document, report: &mu
     match document {
         Document::Fcpxml => craft_timeline::fcpxml::export(&project, id, &options, report),
         Document::Otio => craft_timeline::otio::export(&project, id, &options, report),
+        Document::Xmeml => craft_timeline::fcp7::export(&project, id, &options, report),
+        Document::Edl => return Ok(decision_list(event, sequence, report)),
     }
     .map_err(|error| Error(error.to_string()))
+}
+
+/// The spine as a CMX 3600 edit decision list, its record times starting at one hour. The list has one row of
+/// pictures and no place for most of what a node is: what is left out is reported.
+fn decision_list(event: &Event, sequence: &Sequence, report: &mut Report) -> String {
+    use craft_timeline::edl::{Channel, OutEvent, OutHeader, OutLine, channel_code, sanitize_reel};
+    let rate = sequence.format.rate;
+    let frames = |time: Tick| rate.frame_at(time.max(Tick::ZERO));
+    let hour = frames(Tick::from_seconds_f64(3600.0));
+    let mut events = Vec::new();
+    let mut start = Tick::ZERO;
+    let mut left_out = 0;
+    for node in &sequence.spine {
+        let at = start;
+        start += node.duration;
+        left_out += node.attached.len();
+        let Content::Media { asset, source_in } = &node.content else {
+            if !node.is_gap() {
+                report.warn(format!("\"{}\" is not media and is left out of the list", node.name));
+            }
+            continue;
+        };
+        let Some((media, later)) = event.played(*asset, node.angle) else {
+            report.warn(format!("\"{}\" uses media or an angle the event does not have and is left out of the list", node.name));
+            continue;
+        };
+        if node.dissolve > Tick::ZERO || node.fade_in > Tick::ZERO || node.fade_out > Tick::ZERO {
+            report.warn(format!("\"{}\" comes in as a cut: its fades and transition are not in the list", node.name));
+        }
+        let mut channels = std::collections::BTreeSet::new();
+        if media.video.is_some() {
+            channels.insert(Channel::V);
+        }
+        if let (Some(audio), false) = (media.audio, node.held) {
+            channels.extend((1..=audio.channels.clamp(1, 2)).map(|channel| Channel::A(channel as _)));
+        }
+        let Some(chan) = channel_code(&channels) else {
+            report.warn(format!("\"{}\" has neither picture nor sound and is left out of the list", node.name));
+            continue;
+        };
+        let reel = sanitize_reel(&media.name, 8);
+        let first = frames(*source_in + later);
+        let used = if node.held { 1 } else { frames(node.source_of(node.duration)).max(1) };
+        let line = OutLine {
+            reel: reel.clone(),
+            chan: chan.to_string(),
+            trans: "C".into(),
+            dur: None,
+            src: (first, first + used),
+            rec: (hour + frames(at), hour + frames(at + node.duration)),
+        };
+        // Another speed, backwards or a held frame is a motion line: frames a second, from which frame.
+        let speed = if node.held { 0.0 } else { rate.as_f64() * node.speed * if node.backwards { -1.0 } else { 1.0 } };
+        let moves = node.held || node.backwards || node.speed != 1.0;
+        let mut comments = vec![format!("FROM CLIP NAME: {}", node.name)];
+        if let Some(path) = &media.path {
+            comments.push(format!("SOURCE FILE: {path}"));
+        }
+        events.push(OutEvent {
+            lines: vec![line],
+            m2: moves.then(|| (reel, speed, if node.backwards { first + used - 1 } else { first })),
+            comments,
+            locators: node.markers.iter().map(|marker| (hour + frames(at + marker.offset), "RED".to_string(), marker.name.clone())).collect(),
+        });
+    }
+    if left_out > 0 {
+        report.warn(format!("{left_out} attached nodes are left out: the list has one row, the spine"));
+    }
+    craft_timeline::edl::write(&OutHeader { title: sequence.name.clone(), rate, drop_frame: false, reel_len: 8 }, &events)
 }
 
 fn node_of(project: &Project, clip: &TrackItem, assets: &BTreeMap<ItemId, AssetId>, report: &mut Report) -> Node {
@@ -482,6 +562,8 @@ pub fn read(text: &str, document: Document, name: &str, library: &mut Library, r
     let imported = match document {
         Document::Fcpxml => craft_timeline::fcpxml::import(text, &options, report),
         Document::Otio => craft_timeline::otio::import(text, &options, report),
+        Document::Xmeml => craft_timeline::fcp7::import(text, &options, report),
+        Document::Edl => return Err(Error("edit decision lists are written, and not yet read".into())),
     }
     .map_err(|error| Error(error.to_string()))?;
     Ok(from_tracks(&imported, name, library, report))

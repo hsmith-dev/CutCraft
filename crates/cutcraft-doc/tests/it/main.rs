@@ -232,7 +232,7 @@ fn plays(sequence: &Sequence) -> Vec<(String, Tick, Tick, i32, Option<Tick>)> {
 fn documents_read_back_what_plays_when() {
     let library = library();
     let event = &library.events[0];
-    for document in [Doc::Fcpxml, Doc::Otio] {
+    for document in [Doc::Fcpxml, Doc::Otio, Doc::Xmeml] {
         let mut report = Report::default();
         let text = interchange::write(event, &event.sequences[0], document, &mut report).unwrap();
         if std::env::var_os("CUTCRAFT_DUMP").is_some() {
@@ -246,13 +246,23 @@ fn documents_read_back_what_plays_when() {
         assert_eq!(read.assets.len(), 1);
         assert_eq!(read.assets[0].path.as_deref(), Some("/media/take1.mov"));
     }
+    // A document with no place for a node's own settings says which nodes lose them.
+    let mut sequence = event.sequences[0].clone();
+    let a = id(&sequence, "A");
+    sequence.apply(Edit::SetOpacity { id: a, opacity: 0.5 }, &media()).unwrap();
+    sequence.apply(Edit::SetFades { id: a, fade_in: frames(4), fade_out: Tick::ZERO }, &media()).unwrap();
+    for (document, says) in [(Doc::Xmeml, true), (Doc::Fcpxml, true), (Doc::Otio, false)] {
+        let mut report = Report::default();
+        interchange::write(event, &sequence, document, &mut report).unwrap();
+        assert_eq!(report.warnings().any(|entry| entry.message.contains("\"A\"")), says, "{document:?}: {report:?}");
+    }
 }
 
 #[test]
 fn a_document_that_is_not_one_is_an_error() {
     let mut report = Report::default();
     let mut into = Library::new("Read");
-    for document in [Doc::Fcpxml, Doc::Otio] {
+    for document in [Doc::Fcpxml, Doc::Otio, Doc::Xmeml, Doc::Edl] {
         assert!(interchange::read("not a timeline", document, "Read", &mut into, &mut report).is_err());
     }
 }
@@ -725,4 +735,34 @@ fn a_node_slides_between_its_neighbours_and_plays_what_it_did() {
     for name in ["A", "C"] {
         assert_eq!(sequence.apply(Edit::Slide { id: id(&sequence, name), delta: frames(4) }, &media()), Err(EditError::WrongPlace));
     }
+}
+
+#[test]
+fn an_edit_decision_list_carries_the_spine_s_media_and_says_what_it_leaves_out() {
+    use craft_timeline::edl;
+    // A, a gap and C on the spine, with a node attached; C plays at twice its speed, and A is marked.
+    let mut library = library();
+    let event = &mut library.events[0];
+    let lengths = event.media_lengths();
+    let sequence = &mut event.sequences[0];
+    let (a, c) = (id(sequence, "A"), id(sequence, "C"));
+    sequence.apply(Edit::SetSpeed { id: c, speed: 2.0 }, &lengths).unwrap();
+    sequence.apply(Edit::AddMarker { id: a, offset: frames(12), name: "Look".into() }, &lengths).unwrap();
+    assert_eq!(Doc::from_extension(".EDL"), Some(Doc::Edl));
+    let mut report = Report::default();
+    let text = interchange::write(event, &event.sequences[0], Doc::Edl, &mut report).unwrap();
+    assert!(report.warnings().any(|entry| entry.message.contains("attached")), "{report:?}");
+    let list = edl::parse(&text, &mut Report::default());
+    assert_eq!(list.title.as_deref(), Some("Cut"));
+    assert_eq!(list.events.len(), 2, "{text}");
+    let rate = FrameRate::FPS_24;
+    let times = |event: &edl::Event| event.lines[0].tcs.map(|time| time.frames(rate, false));
+    let hour = 3600 * 24;
+    // Source in and out, then where it is in the sequence, which starts at one hour.
+    assert_eq!(times(&list.events[0]), [0, 48, hour, hour + 48], "{text}");
+    assert_eq!(times(&list.events[1]), [200, 248, hour + 96, hour + 120], "C plays its 48 frames of media in 24: {text}");
+    assert_eq!(list.events[0].from_clip.as_deref(), Some("A"));
+    assert_eq!(list.events[0].files, ["/media/take1.mov"]);
+    assert_eq!(list.events[0].locs.len(), 1, "{text}");
+    assert!(list.events[0].m2.is_empty() && list.events[1].m2.iter().any(|(_, speed)| *speed == 48.0), "{:?}", list.events[1].m2);
 }

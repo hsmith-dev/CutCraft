@@ -436,7 +436,7 @@ impl CutCraft {
                                 self.save();
                             }
                             Choice::Timeline => {
-                                self.exchange = ending_in(&path, &["fcpxml", "otio"], "otio");
+                                self.exchange = ending_in(&path, &["fcpxml", "otio", "xml", "edl"], "otio");
                                 self.export();
                             }
                             Choice::Movie => {
@@ -655,7 +655,7 @@ impl CutCraft {
             .and_then(|extension| extension.to_str())
             .and_then(TimelineDocument::from_extension);
         if format.is_none() {
-            self.status = "Type a file name that ends in .fcpxml or .otio.".into();
+            self.status = "Type a file name that ends in .otio, .fcpxml, .xml or, to write only, .edl.".into();
         }
         format
     }
@@ -727,7 +727,7 @@ impl CutCraft {
             }
             ui.separator();
             ui.label("Timeline document");
-            ui.add(egui::TextEdit::singleline(&mut self.exchange).desired_width(170.0).hint_text("cut.fcpxml or cut.otio"));
+            ui.add(egui::TextEdit::singleline(&mut self.exchange).desired_width(170.0).hint_text("cut.otio, .fcpxml, .xml or .edl"));
             if ui.button("Read").clicked() {
                 self.import();
             }
@@ -735,7 +735,12 @@ impl CutCraft {
                 self.export();
             }
             if ui.button("Write as…").on_hover_text("Choose where to write the sequence as a timeline document").clicked() {
-                let dialog = FileDialog::save().title("Write a timeline document").filter("OpenTimelineIO", &["otio"]).filter("FCPXML", &["fcpxml"]);
+                let dialog = FileDialog::save()
+                    .title("Write a timeline document")
+                    .filter("OpenTimelineIO", &["otio"])
+                    .filter("FCPXML", &["fcpxml"])
+                    .filter("XMEML", &["xml"])
+                    .filter("Edit decision list", &["edl"]);
                 self.choosers.ask(dialog, Choice::Timeline);
             }
             ui.separator();

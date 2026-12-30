@@ -204,7 +204,7 @@ fn document_format(path: &Path) -> Result<TimelineDocument, String> {
     path.extension()
         .and_then(|extension| extension.to_str())
         .and_then(TimelineDocument::from_extension)
-        .ok_or_else(|| format!("{}: the extension must be .fcpxml or .otio", path.display()))
+        .ok_or_else(|| format!("{}: the extension must be .otio, .fcpxml, .xml or, to write only, .edl", path.display()))
 }
 
 fn print_report(report: &Report) {

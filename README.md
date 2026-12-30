@@ -44,7 +44,7 @@ cutcraft-cli group film.cutcraft "Scene 4" 1 2 --offsets 0,1.5   # two cameras' 
 cutcraft-cli add-sequence film.cutcraft "First cut"
 cutcraft-cli edits                       # an example of every edit, as JSON
 cutcraft-cli edit film.cutcraft '{"edit":"cut","at":254016000000,"all":true}'
-cutcraft-cli export film.cutcraft cut.fcpxml
+cutcraft-cli export film.cutcraft cut.fcpxml   # or .otio, .xml, .edl
 cutcraft-cli render film.cutcraft cut.mp4
 cutcraft-cli render film.cutcraft cut.wav   # the sound alone
 cutcraft-cli frame film.cutcraft still.png --seconds 1.5
