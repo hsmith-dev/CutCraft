@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+craft-audio = { workspace = true }
 craft-media = { workspace = true }
 craft-video = { workspace = true }
 cutcraft-doc = { workspace = true }

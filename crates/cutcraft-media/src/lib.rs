@@ -197,3 +197,42 @@ impl Movie {
         Ok(&self.last.insert((pts, picture)).1)
     }
 }
+
+/// The sound of a file, whole: one row of samples for each channel, full scale at 1.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sound {
+    pub sample_rate: u32,
+    pub channels: Vec<Vec<f32>>,
+}
+
+/// The most sound [`sound`] reads from one file: two hours of 48 kHz stereo.
+const MAX_SOUND_SAMPLES: usize = 48_000 * 2 * 7200;
+
+/// All the sound of the file at `path`, decoded. A file with no sound is [`MediaError::Unsupported`].
+pub fn sound(path: &Path) -> Result<Sound, MediaError> {
+    let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !["mp4", "m4v", "mov", "m4a", "3gp", "wav", "aif", "aiff", "mp3"].contains(&extension.as_str()) {
+        return Err(MediaError::Unsupported(format!("CutCraft does not read the sound of .{extension} files yet")));
+    }
+    let reader = FileReader::open(path).map_err(|error| MediaError::Io(error.to_string()))?;
+    let mut decoder = craft_audio::Decoder::open(reader, Some(&extension), &craft_audio::DecodeOptions::default())
+        .map_err(|error| MediaError::Unsupported(error.to_string()))?;
+    let mut sound = Sound { sample_rate: decoder.info().sample_rate, channels: Vec::new() };
+    let mut held = 0usize;
+    while let Some(block) = decoder.next_block().map_err(|error| MediaError::Decode(error.to_string()))? {
+        if sound.channels.is_empty() {
+            sound.channels = vec![Vec::new(); block.channels.len()];
+        }
+        for (into, from) in sound.channels.iter_mut().zip(&block.channels) {
+            held = held.saturating_add(from.len());
+            into.extend_from_slice(from);
+        }
+        if held > MAX_SOUND_SAMPLES {
+            return Err(MediaError::Unsupported("the file's sound is longer than CutCraft reads yet".into()));
+        }
+    }
+    if sound.channels.is_empty() || sound.sample_rate == 0 {
+        return Err(MediaError::Unsupported("the file has no sound".into()));
+    }
+    Ok(sound)
+}

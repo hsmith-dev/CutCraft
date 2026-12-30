@@ -20,7 +20,7 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Sequence | Secondary rows of attached nodes that ripple among themselves | Not started |
 | Playback | The frame at the playhead, from H.264, HEVC and ProRes in MP4 and QuickTime files | Built: rendered on the interface thread at the preview's size |
 | Playback | Play and pause | Built for picture, at the speed decoding allows; no frame cache or background decoding yet (`craft-timeline`'s clock and frame server) |
-| Playback | Sound | Not started (`craft-audio`) |
+| Playback | Sound in the window | Not started: needs a sound output device |
 | Playback | Pictures layered from the spine up by opacity, each scaled to fit the sequence's frame | Built (`cutcraft-render`) |
 | Picture | Opacity | Built |
 | Picture | Position, scale, rotation, crop, keyframes | Not started |
@@ -28,13 +28,13 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Picture | Colour correction, scopes, looks | Not started (`craft-scopes`, `craft-cms`) |
 | Picture | Titles | Plain text drawn over the window's preview only; not in exported movies (with a note); no fonts, placement or styles; not carried by FCPXML, with a note |
 | Picture | Speed changes, freeze frames | Not started; dropped on import, with a note |
-| Sound | Gain per node | Stored and exchanged; not rendered |
+| Sound | The sound of MP4, QuickTime, WAV, AIFF and MP3 media mixed to two channels at the sequence's rate, with gain per node | Built for export (`cutcraft-render`); a file's sound is decoded whole into memory, two hours at most |
 | Sound | Roles for sorting and exporting stems | Free-text label only |
 | Sound | Fades, keyframed levels, effects, meters | Not started |
 | Exchange | FCPXML 1.9–1.11 and OpenTimelineIO, read and written, with a note for everything not carried | Built |
 | Exchange | Edit decision lists, AAF | Not started (`craft-timeline`, `craft-aaf`) |
-| Output | A sequence's picture written as H.264 in an MP4 file, from the window (in the background) and the command line | Built: fixed quality, no sound, no titles |
-| Output | Sound in the movie, other codecs and containers, quality settings, stills | Not started |
+| Output | A sequence written as an MP4 file, H.264 picture and AAC sound, from the window (in the background) and the command line | Built: fixed quality, no titles |
+| Output | Other codecs and containers, quality settings, stills, sound-only files | Not started |
 | Interface | Shelf, node settings, sequence view, status line | Built, plain |
 | Interface | File dialogs, menus, keyboard commands through the Craft command registry, docking | Not started: file names are typed |
 | Interface | Translation, screen-reader names for the sequence view | Not started |

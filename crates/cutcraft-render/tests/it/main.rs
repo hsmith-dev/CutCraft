@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use cutcraft_doc::{Asset, AssetId, Content, Edit, Event, Format, FrameRate, MediaLengths, Node, Sequence, Tick, VideoInfo};
+use cutcraft_doc::{Asset, AssetId, AudioInfo, Content, Edit, Event, Format, FrameRate, MediaLengths, Node, Sequence, Tick, VideoInfo};
 use cutcraft_media::{Movie, probe};
 use cutcraft_render::{ExportError, Renderer, export};
 
@@ -126,4 +126,40 @@ fn an_exported_movie_reads_back_as_the_sequence() {
     // A stopped export leaves no file.
     assert_eq!(export(&event, &cut, &path, |frame, _| frame < 3), Err(ExportError::Stopped));
     assert!(!path.exists());
+}
+
+fn loudness(samples: &[f32]) -> f64 {
+    samples.iter().map(|sample| f64::from(*sample).powi(2)).sum::<f64>()
+}
+
+#[test]
+fn sound_follows_gain_and_enabling_and_goes_into_the_movie() {
+    let Some((mut event, mut cut)) = with_movie() else { return };
+    let path = PathBuf::from(event.assets[0].path.clone().unwrap());
+    let Some((sample_rate, channels)) = probe(&path).unwrap().sound else { return };
+    event.assets[0].audio = Some(AudioInfo { sample_rate, channels });
+    let id = cut.spine[0].id;
+    let mut renderer = Renderer::new();
+    let full = renderer.mix(&event, &cut, 0, 24_000);
+    assert!(full.notes.is_empty(), "{:?}", full.notes);
+    assert_eq!((full.left.len(), full.right.len(), full.sample_rate), (24_000, 24_000, 48_000));
+    assert!(loudness(&full.left) > 0.0);
+    cut.apply(Edit::SetGain { id, gain_db: -12.0 }, &MediaLengths::new()).unwrap();
+    let quiet = renderer.mix(&event, &cut, 0, 24_000);
+    assert!(loudness(&quiet.left) < loudness(&full.left) && loudness(&quiet.left) > 0.0);
+    // Past the end of the node, and with the node off, there is silence.
+    assert_eq!(loudness(&renderer.mix(&event, &cut, 48_000 * 2, 1000).left), 0.0);
+    cut.apply(Edit::SetEnabled { id, enabled: false }, &MediaLengths::new()).unwrap();
+    assert_eq!(loudness(&renderer.mix(&event, &cut, 0, 24_000).left), 0.0);
+    cut.apply(Edit::SetEnabled { id, enabled: true }, &MediaLengths::new()).unwrap();
+
+    let out = out("sound.mp4");
+    let done = export(&event, &cut, &out, |_, _| true).unwrap();
+    assert!(done.sound);
+    assert_eq!(probe(&out).unwrap().sound, Some((48_000, 2)));
+    let read = cutcraft_media::sound(&out).unwrap();
+    assert!(loudness(&read.channels[0]) > 0.0);
+    // The movie's sound is as long as its picture, to within a coded block.
+    assert!(read.channels[0].len().abs_diff(48_000) < 2048, "{} samples", read.channels[0].len());
+    let _ = std::fs::remove_file(&out);
 }

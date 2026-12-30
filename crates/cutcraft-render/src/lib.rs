@@ -5,6 +5,9 @@
 //! spine up through the lanes above it, is scaled to fit inside the frame, centred, and laid over
 //! what is below at the node's opacity. Titles are not drawn here yet: a frame that has one says so
 //! in its notes.
+//!
+//! The sound of a stretch of time ([`Renderer::mix`]) is two channels at the sequence's sample
+//! rate: every node playing in it, in any lane, adds its media's sound at the node's gain.
 
 use std::collections::HashMap;
 use std::io::BufWriter;
@@ -13,7 +16,7 @@ use std::path::Path;
 use craft_media::isobmff::{AvcConfig, Brand, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use craft_video::h264::{Encoder, EncoderConfig, PacketFormat, RateControl, YuvFrame};
 use cutcraft_doc::{Content, Event, Sequence, Tick};
-use cutcraft_media::{Movie, Picture};
+use cutcraft_media::{Movie, Picture, Sound};
 
 /// The largest frame, in pixels a side.
 const MAX_SIDE: u32 = 8192;
@@ -33,6 +36,18 @@ pub struct Frame {
 pub struct Renderer {
     /// Open files by path. A file that would not open is kept with why, so it is not tried again each frame.
     movies: HashMap<String, Result<Movie, String>>,
+    /// The decoded sound of files by path, or why a file has none to give.
+    sounds: HashMap<String, Result<Sound, String>>,
+}
+
+/// Two channels of sound, left then right, the same length.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mix {
+    pub sample_rate: u32,
+    pub left: Vec<f32>,
+    pub right: Vec<f32>,
+    /// What should be heard and is not, and why.
+    pub notes: Vec<String>,
 }
 
 /// Lays `over`, scaled to fit inside the frame and centred, on `frame` at `opacity`.
@@ -133,6 +148,62 @@ impl Renderer {
     }
 }
 
+impl Renderer {
+    /// The sound of `sequence` for `frames` samples from sample `start`, at the sequence's sample rate.
+    pub fn mix(&mut self, event: &Event, sequence: &Sequence, start: u64, frames: usize) -> Mix {
+        let rate = sequence.format.sample_rate.max(1);
+        let mut mix = Mix { sample_rate: rate, left: vec![0.0; frames], right: vec![0.0; frames], notes: Vec::new() };
+        let seconds = |sample: u64| sample as f64 / f64::from(rate);
+        let (from, until) = (seconds(start), seconds(start + frames as u64));
+        for placed in sequence.placed() {
+            let node = placed.node;
+            let Content::Media { asset, source_in } = &node.content else { continue };
+            let (node_from, node_until) = (placed.start.seconds(), (placed.start + node.duration).seconds());
+            if !node.enabled || node_until <= from || node_from >= until {
+                continue;
+            }
+            let Some(asset) = event.asset(*asset) else { continue };
+            if asset.audio.is_none() {
+                continue;
+            }
+            let Some(path) = &asset.path else {
+                mix.notes.push(format!("\"{}\" has no file", node.name));
+                continue;
+            };
+            let sound = self.sounds.entry(path.clone()).or_insert_with(|| cutcraft_media::sound(Path::new(path)).map_err(|error| error.to_string()));
+            let sound = match sound {
+                Ok(sound) => sound,
+                Err(error) => {
+                    mix.notes.push(format!("{path}: {error}"));
+                    continue;
+                }
+            };
+            let gain = 10f64.powf(node.gain_db / 20.0) as f32;
+            let left = &sound.channels[0];
+            let right = sound.channels.get(1).unwrap_or(left);
+            let step = f64::from(sound.sample_rate);
+            for at in 0..frames {
+                let time = seconds(start + at as u64);
+                if time < node_from || time >= node_until {
+                    continue;
+                }
+                // Where this moment is in the file, between two of its samples.
+                let position = (source_in.seconds() + (time - node_from)) * step;
+                let index = position.floor() as usize;
+                let part = (position - position.floor()) as f32;
+                let read = |channel: &[f32]| match (channel.get(index), channel.get(index + 1)) {
+                    (Some(a), Some(b)) => a + (b - a) * part,
+                    (Some(a), None) => *a,
+                    _ => 0.0,
+                };
+                mix.left[at] += read(left) * gain;
+                mix.right[at] += read(right) * gain;
+            }
+        }
+        mix
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExportError {
     /// The sequence has nothing in it.
@@ -162,6 +233,8 @@ pub struct Exported {
     pub frames: u64,
     pub width: u32,
     pub height: u32,
+    /// Whether the movie has a sound track. It has one when anything in the sequence has sound.
+    pub sound: bool,
     /// What should be in the movie and is not, each with the number of frames it is missing from.
     pub notes: Vec<(String, u64)>,
 }
@@ -200,7 +273,7 @@ fn planes(frame: &Frame, width: usize, height: usize) -> (Vec<u8>, Vec<u8>, Vec<
     (y, u, v)
 }
 
-/// Writes the picture of `sequence` to `path` as H.264 in an MP4 file. The movie has no sound yet.
+/// Writes `sequence` to `path` as an MP4 file: the picture as H.264 and, when anything in it has sound, the sound as AAC.
 /// `progress` is told the frames done and the frames in all after each frame; returning `false` stops the export.
 pub fn export(event: &Event, sequence: &Sequence, path: &Path, mut progress: impl FnMut(u64, u64) -> bool) -> Result<Exported, ExportError> {
     let rate = sequence.format.rate;
@@ -230,7 +303,36 @@ pub fn export(event: &Event, sequence: &Sequence, path: &Path, mut progress: imp
         let mut writer = Mp4Writer::new(BufWriter::new(file), WriterOptions::new(Brand::Mp4)).map_err(mux)?;
         let track = writer.add_track(TrackConfig::new(entry, fps_num)).map_err(mux)?;
         let mut renderer = Renderer::new();
-        let mut exported = Exported { frames, width, height, notes: Vec::new() };
+        let mut exported = Exported { frames, width, height, sound: false, notes: Vec::new() };
+        let sample_rate = sequence.format.sample_rate;
+        let has_sound = sequence.placed().iter().any(|placed| match &placed.node.content {
+            Content::Media { asset, .. } => placed.node.enabled && event.asset(*asset).is_some_and(|asset| asset.audio.is_some()),
+            _ => false,
+        });
+        let audio = |error: craft_audio::AudioError| ExportError::Encode(error.to_string());
+        let mut sound = None;
+        if has_sound {
+            let options = craft_audio::EncodeOptions::new(craft_audio::EncodeFormat::Aac);
+            let coder = craft_audio::PacketEncoder::new(craft_media::CodecId::Aac, &options, sample_rate, 2).map_err(audio)?;
+            let mut config = TrackConfig::new(SampleEntry::aac(coder.extradata(), 2, sample_rate), sample_rate);
+            // The coder's first samples are its own run-in, not the sequence's sound.
+            config.media_start = Some(i64::from(coder.priming()));
+            config.roll_distance = Some(-1);
+            sound = Some((writer.add_track(config).map_err(mux)?, coder));
+            exported.sound = true;
+        }
+        let note = |notes: &mut Vec<(String, u64)>, text: &String| match notes.iter_mut().find(|(have, _)| have == text) {
+            Some((_, count)) => *count += 1,
+            None => notes.push((text.clone(), 1)),
+        };
+        let write_sound = |writer: &mut Mp4Writer<BufWriter<std::fs::File>>, track: usize, packets: Vec<craft_audio::EncodedPacket>| {
+            for packet in packets {
+                let sample = WriteSample { data: &packet.data, duration: packet.duration, composition_offset: 0, is_sync: true };
+                writer.write_sample(track, sample).map_err(mux)?;
+            }
+            Ok::<(), ExportError>(())
+        };
+        let mut mixed = 0u64;
         let write = |writer: &mut Mp4Writer<BufWriter<std::fs::File>>, packets: Vec<craft_video::h264::Packet>| {
             for packet in packets {
                 let offset = i32::try_from((packet.pts - packet.dts).saturating_mul(i64::from(fps_den))).unwrap_or(0);
@@ -241,11 +343,19 @@ pub fn export(event: &Event, sequence: &Sequence, path: &Path, mut progress: imp
         };
         for index in 0..frames {
             let frame = renderer.frame(event, sequence, rate.tick_of(index as i64));
-            for note in &frame.notes {
-                match exported.notes.iter_mut().find(|(have, _)| have == note) {
-                    Some((_, count)) => *count += 1,
-                    None => exported.notes.push((note.clone(), 1)),
+            for text in &frame.notes {
+                note(&mut exported.notes, text);
+            }
+            if let Some((sound_track, coder)) = &mut sound {
+                // The sound up to the end of this frame goes in the file beside the frame.
+                let until = (u128::from(index + 1) * u128::from(sample_rate) * u128::from(fps_den) / u128::from(fps_num)) as u64;
+                let mix = renderer.mix(event, sequence, mixed, (until - mixed) as usize);
+                for text in &mix.notes {
+                    note(&mut exported.notes, text);
                 }
+                let packets = coder.encode(&[&mix.left, &mix.right], mix.left.len()).map_err(audio)?;
+                write_sound(&mut writer, *sound_track, packets)?;
+                mixed = until;
             }
             let (y, u, v) = planes(&frame, width as usize, height as usize);
             let picture = YuvFrame { y: &y, u: &u, v: &v, y_stride: width as usize, uv_stride: width as usize / 2 };
@@ -256,6 +366,9 @@ pub fn export(event: &Event, sequence: &Sequence, path: &Path, mut progress: imp
             }
         }
         write(&mut writer, encoder.flush())?;
+        if let Some((sound_track, coder)) = &mut sound {
+            write_sound(&mut writer, *sound_track, coder.finish().map_err(audio)?)?;
+        }
         writer.finish().map_err(mux)?.into_inner().map_err(|error| ExportError::Io(error.to_string()))?.sync_all().map_err(io)?;
         Ok(exported)
     })();

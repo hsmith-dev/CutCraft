@@ -85,7 +85,7 @@ enum Command {
         #[arg(long)]
         name: Option<String>,
     },
-    /// Write the picture of a sequence as an H.264 movie in an MP4 file. The movie has no sound yet.
+    /// Write a sequence as a movie in an MP4 file: H.264 picture and, when it has any, AAC sound.
     Render {
         library: PathBuf,
         movie: PathBuf,
@@ -304,7 +304,7 @@ fn run(cli: Cli) -> Result<(), String> {
             for (note, frames) in &done.notes {
                 eprintln!("note: {note} ({frames} frames)");
             }
-            println!("{} frames, {}x{}, picture only", done.frames, done.width, done.height);
+            println!("{} frames, {}x{}, {}", done.frames, done.width, done.height, if done.sound { "with sound" } else { "no sound" });
             Ok(())
         }
         Command::Export { library, document, event, sequence } => {

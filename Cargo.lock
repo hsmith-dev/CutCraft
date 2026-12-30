@@ -1102,7 +1102,9 @@ dependencies = [
  "craft-theme",
  "craft-timeline",
  "craft-ui",
+ "craft-xml",
  "egui",
+ "log",
  "thiserror 2.0.27",
 ]
 
@@ -2425,6 +2427,7 @@ dependencies = [
 name = "cutcraft-media"
 version = "0.1.0"
 dependencies = [
+ "craft-audio",
  "craft-frame",
  "craft-media",
  "craft-media-source",
@@ -2436,6 +2439,7 @@ dependencies = [
 name = "cutcraft-render"
 version = "0.1.0"
 dependencies = [
+ "craft-audio",
  "craft-media",
  "craft-video",
  "cutcraft-doc",

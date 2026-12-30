@@ -240,7 +240,8 @@ impl CutCraft {
             Some(Ok(done)) => {
                 let notes: Vec<String> = done.notes.iter().map(|(note, frames)| format!("{note} ({frames} frames)")).collect();
                 let notes = if notes.is_empty() { String::new() } else { format!(" — {}", notes.join("; ")) };
-                self.status = format!("Wrote {}: {} frames, picture only{notes}", exporting.path, done.frames);
+                self.status =
+                    format!("Wrote {}: {} frames, {}{notes}", exporting.path, done.frames, if done.sound { "with sound" } else { "no sound" });
                 self.exporting = None;
             }
             Some(Err(error)) => {
@@ -352,7 +353,7 @@ impl CutCraft {
             ui.add(egui::TextEdit::singleline(&mut self.movie_path).desired_width(180.0).hint_text("cut.mp4"));
             if ui
                 .add_enabled(self.exporting.is_none(), egui::Button::new("Export"))
-                .on_hover_text("Write the sequence's picture as an H.264 movie. Sound is not written yet")
+                .on_hover_text("Write the sequence as an H.264 movie with AAC sound")
                 .clicked()
             {
                 self.export_movie();
