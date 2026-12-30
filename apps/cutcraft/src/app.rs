@@ -977,7 +977,8 @@ impl CutCraft {
                 painter.with_clip_rect(body.shrink(3.0)).text(
                     body.left_center() + vec2(5.0, 0.0),
                     Align2::LEFT_CENTER,
-                    format!("{mark}{}", node.name),
+                    // A node at another speed says so after its name.
+                    if node.speed == 1.0 { format!("{mark}{}", node.name) } else { format!("{mark}{} ×{}", node.name, node.speed) },
                     FontId::proportional(12.0),
                     text,
                 );
