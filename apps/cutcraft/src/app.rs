@@ -96,6 +96,10 @@ enum Choice {
     Still,
     /// The file the chosen media is now.
     Relink,
+    /// A caption file to read as the sequence's captions.
+    Captions,
+    /// Where to write the sequence's captions.
+    WriteCaptions,
 }
 
 /// `path` with `extension` added when it has none of `known`.
@@ -467,6 +471,8 @@ impl CutCraft {
                             }
                             Choice::Still => self.write_still(&ending_in(&path, &["png"], "png")),
                             Choice::Relink => self.relink(&path),
+                            Choice::Captions => self.read_captions(&path),
+                            Choice::WriteCaptions => self.write_captions(&ending_in(&path, &cutcraft_doc::captions::endings(), "srt")),
                         }
                     }
                 }
@@ -795,7 +801,60 @@ impl CutCraft {
             if ui.button("Still…").on_hover_text("Write the frame at the playhead as a PNG picture").clicked() {
                 self.choosers.ask(FileDialog::save().title("Write a still picture").filter("PNG picture", &["png"]), Choice::Still);
             }
+            ui.separator();
+            let endings = cutcraft_doc::captions::endings();
+            if ui.button("Captions…").on_hover_text("Read a caption file as the sequence's captions, in place of those it has").clicked() {
+                self.choosers.ask(FileDialog::open().title("Read captions").filter("Caption files", &endings), Choice::Captions);
+            }
+            let (count, mut burn) = self.sequence().map_or((0, false), |sequence| (sequence.captions.len(), sequence.burn_captions));
+            if count > 0 {
+                if ui.button("Write captions…").on_hover_text("Write the sequence's captions as a caption file").clicked() {
+                    let dialog = FileDialog::save()
+                        .title("Write captions")
+                        .filter("SubRip", &["srt"])
+                        .filter("WebVTT", &["vtt"])
+                        .filter("Caption files", &endings);
+                    self.choosers.ask(dialog, Choice::WriteCaptions);
+                }
+                let drawn = ui.checkbox(&mut burn, format!("Draw the {count} captions in the picture"));
+                if drawn.on_hover_text("In the preview and in movies and stills that are written").changed() {
+                    self.edit(Edit::BurnCaptions { on: burn });
+                }
+            }
         });
+    }
+
+    /// Reads the caption file at `path` as the sequence's captions, in place of those it has.
+    fn read_captions(&mut self, path: &std::path::Path) {
+        let read = std::fs::read(path)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| cutcraft_doc::captions::read(&bytes, path.extension().and_then(|ending| ending.to_str())));
+        match read {
+            Ok((captions, notes)) => {
+                let count = captions.len();
+                self.edit(Edit::SetCaptions { captions });
+                let notes: String = notes.iter().map(|note| format!(" Note: {note}.")).collect();
+                self.status = format!("{count} captions read from {}.{notes}", path.display());
+            }
+            Err(why) => self.status = format!("{}: {why}", path.display()),
+        }
+    }
+
+    /// Writes the sequence's captions as the caption file at `path`, of the kind its name ends in.
+    fn write_captions(&mut self, path: &str) {
+        let Some(sequence) = self.sequence() else { return };
+        let file = std::path::Path::new(path);
+        let ending = file.extension().and_then(|ending| ending.to_str()).unwrap_or("");
+        let written = if sequence.captions.is_empty() {
+            Err("the sequence has no captions".to_string())
+        } else {
+            cutcraft_doc::captions::write(&sequence.captions, ending, sequence.format.rate)
+                .and_then(|bytes| craft_atomic::atomic_write(file, &bytes).map_err(|error| error.to_string()))
+        };
+        self.status = match written {
+            Ok(()) => format!("Wrote {path}"),
+            Err(why) => format!("Not written: {why}"),
+        };
     }
 
     /// Points the chosen media at the file at `path`, if that file can stand in for it.
@@ -1499,6 +1558,12 @@ impl CutCraft {
                     egui::Color32::WHITE,
                 );
             }
+        }
+        // The caption at the playhead, in words under the picture whether or not it is drawn into it.
+        let caption = self.sequence().and_then(|sequence| cutcraft_doc::captions::at(&sequence.captions, self.skim.unwrap_or(self.playhead)));
+        if let Some(caption) = caption {
+            let text = format!("caption: “{}”", caption.text.replace('\n', " / "));
+            ui.painter().text(rect.left_bottom() + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, text, FontId::proportional(13.0), visuals.text_color());
         }
         ui.allocate_rect(whole, Sense::hover());
     }
@@ -2409,6 +2474,42 @@ mod tests {
         app.running = true;
         frame(&mut app, &context, Vec::new());
         assert_eq!(app.skim, None);
+    }
+
+    /// Captions come in through the chooser, show beside the preview while they play, are drawn into the picture
+    /// when asked, and go out as another kind of caption file.
+    #[test]
+    fn captions_are_read_shown_drawn_and_written() {
+        let folder = std::env::temp_dir().join(format!("cutcraft-captions-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("words.srt");
+        std::fs::write(&file, "1\n00:00:00,000 --> 00:00:01,000\nGood morning\n").unwrap();
+        let mut app = CutCraft::open(None);
+        let context = egui::Context::default();
+        app.edit(Edit::Append { node: Node::new("Words", Content::Title { text: "Hello".into() }, Tick::from_seconds_f64(2.0)) });
+        let has = |app: &mut CutCraft, part: &str| written(app, &context).iter().any(|(_, text)| text.contains(part));
+        assert!(!has(&mut app, "Write captions…"), "nothing to write yet");
+        let chosen = file.clone();
+        app.choosers.set_override(Some(Box::new(move |_| Answer::Paths(vec![chosen.clone()]))));
+        app.choosers.ask(FileDialog::open(), Choice::Captions);
+        frame(&mut app, &context, Vec::new());
+        frame(&mut app, &context, Vec::new());
+        assert_eq!(app.sequence().unwrap().captions.len(), 1, "{}", app.status);
+        assert!(has(&mut app, "caption: “Good morning”") && has(&mut app, "Draw the 1 captions in the picture"));
+        app.playhead = Tick::from_seconds_f64(1.5);
+        assert!(!has(&mut app, "Good morning"), "it has ended by then");
+        // Drawn into the picture by its checkbox, in one step that undo takes back.
+        let at = name_at(&mut app, &context, "Draw the 1 captions in the picture") + vec2(-8.0, -5.0);
+        drag(&mut app, &context, at, at);
+        assert!(app.sequence().unwrap().burn_captions, "{}", app.status);
+        // Written with the ending of the kind chosen, added when none was typed.
+        let out = folder.join("out");
+        app.choosers.set_override(Some(Box::new(move |_| Answer::Paths(vec![out.clone()]))));
+        app.choosers.ask(FileDialog::save(), Choice::WriteCaptions);
+        frame(&mut app, &context, Vec::new());
+        frame(&mut app, &context, Vec::new());
+        assert!(std::fs::read_to_string(folder.join("out.srt")).unwrap().contains("Good morning"), "{}", app.status);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// Media read from a list has no file; given one through the chooser, it plays that file, and a file that

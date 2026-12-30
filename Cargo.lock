@@ -1246,6 +1246,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-captions"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b#fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b"
+dependencies = [
+ "craft-timeline",
+ "craft-xml",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "craft-cloud-ui"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b#fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b"
@@ -2520,6 +2530,7 @@ dependencies = [
 name = "cutcraft-doc"
 version = "0.1.0"
 dependencies = [
+ "craft-captions",
  "craft-time",
  "craft-timeline",
  "serde",

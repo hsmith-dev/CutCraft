@@ -184,7 +184,17 @@ enum Command {
         #[arg(long = "automation-write-root")]
         write: Vec<PathBuf>,
     },
-    /// Write a sequence as a timeline document (.otio, .fcpxml, .xml or .edl), by the output's extension.
+    /// Read a caption file (.srt, .vtt and others) as a sequence's captions, in place of those it has.
+    Captions {
+        library: PathBuf,
+        file: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        event: usize,
+        #[arg(long, default_value_t = 0)]
+        sequence: usize,
+    },
+    /// Write a sequence as a timeline document (.otio, .fcpxml, .xml or .edl), or its captions as a caption file
+    /// (.srt, .vtt and others), by the output's extension.
     Export {
         library: PathBuf,
         document: PathBuf,
@@ -218,6 +228,37 @@ fn document_format(path: &Path) -> Result<TimelineDocument, String> {
         .and_then(|extension| extension.to_str())
         .and_then(TimelineDocument::from_extension)
         .ok_or_else(|| format!("{}: the extension must be .otio, .fcpxml, .xml or .edl", path.display()))
+}
+
+/// The ending of `path`'s name, if it is that of a caption file.
+fn caption_ending(path: &Path) -> Option<String> {
+    let ending = path.extension()?.to_str()?.to_ascii_lowercase();
+    cutcraft_doc::captions::endings().contains(&ending.as_str()).then_some(ending)
+}
+
+/// Reads the caption file at `file` as `sequence`'s captions, in place of those it has, and says what was read.
+fn captions_in(sequence: &mut Sequence, file: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let (captions, notes) = cutcraft_doc::captions::read(&bytes, file.extension().and_then(|ending| ending.to_str()))
+        .map_err(|error| format!("{}: {error}", file.display()))?;
+    let count = captions.len();
+    match sequence.apply(Edit::SetCaptions { captions }, &cutcraft_doc::MediaLengths::new()) {
+        Ok(_) | Err(cutcraft_doc::EditError::NothingToDo) => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    let notes: String = notes.iter().map(|note| format!("\nnote: {note}")).collect();
+    Ok(format!("{count} captions{notes}"))
+}
+
+/// Writes `sequence`'s captions as the caption file at `file`, of the kind its name ends in.
+fn captions_out(sequence: &Sequence, file: &Path) -> Result<String, String> {
+    if sequence.captions.is_empty() {
+        return Err(format!("\"{}\" has no captions to write", sequence.name));
+    }
+    let ending = caption_ending(file).ok_or_else(|| format!("{}: not the name of a caption file", file.display()))?;
+    let bytes = cutcraft_doc::captions::write(&sequence.captions, &ending, sequence.format.rate)?;
+    craft_atomic::atomic_write(file, &bytes).map_err(|error| format!("{}: {error}", file.display()))?;
+    Ok(format!("Wrote {} captions to {}", sequence.captions.len(), file.display()))
 }
 
 fn print_report(report: &Report) {
@@ -354,6 +395,8 @@ fn examples() -> Vec<Edit> {
         Edit::MoveAttached { id, at: second, lane: -1 },
         Edit::SetEnabled { id, enabled: false },
         Edit::SetGain { id, gain_db: -6.0 },
+        Edit::SetCaptions { captions: vec![cutcraft_doc::Caption { start: second, end: second + second, text: "Hello".into() }] },
+        Edit::BurnCaptions { on: true },
         Edit::SetEffects { id, effects: vec![cutcraft_doc::Effect::Blur { amount: 0.5 }, cutcraft_doc::Effect::Mirror] },
         Edit::SetTone { id, tone: cutcraft_doc::Tone { pan: -0.5, low_cut: 80.0, mid_db: 3.0, even: 0.5, ..Default::default() } },
         Edit::SetOpacity { id, opacity: 0.5 },
@@ -604,11 +647,23 @@ fn run(cli: Cli) -> Result<(), String> {
             println!("{}", done.said());
             Ok(())
         }
+        Command::Captions { library, file, event, sequence } => {
+            let mut loaded = read(&library)?;
+            let Some(into) = loaded.events.get_mut(event).and_then(|event| event.sequences.get_mut(sequence)) else {
+                return Err(format!("the library has no sequence {sequence} in event {event}"));
+            };
+            println!("{}", captions_in(into, &file)?);
+            write(&library, &loaded)
+        }
         Command::Export { library, document, event, sequence } => {
-            let format = document_format(&document)?;
             let loaded = read(&library)?;
             let Some(from) = loaded.events.get(event) else { return Err(format!("the library has no event {event}")) };
             let Some(sequence) = from.sequences.get(sequence) else { return Err(format!("event {event} has no sequence {sequence}")) };
+            if caption_ending(&document).is_some() {
+                println!("{}", captions_out(sequence, &document)?);
+                return Ok(());
+            }
+            let format = document_format(&document)?;
             let mut report = Report::default();
             let text = interchange::write(from, sequence, format, &mut report).map_err(|error| error.to_string())?;
             print_report(&report);

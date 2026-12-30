@@ -690,19 +690,45 @@ pub enum Place {
     Attached { parent: usize, index: usize },
 }
 
+/// Words shown for a stretch of a sequence, for those who cannot hear it or do not know its language.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Caption {
+    /// From the sequence's start.
+    pub start: Tick,
+    pub end: Tick,
+    pub text: String,
+}
+
+impl Caption {
+    /// The most captions a sequence holds.
+    pub const MOST: usize = 20_000;
+
+    /// Whether a sequence may hold this: some text, not too long, for some time.
+    pub fn is_valid(&self) -> bool {
+        self.start >= Tick::ZERO && self.end > self.start && !self.text.trim().is_empty() && self.text.chars().count() <= 2000
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sequence {
     pub name: String,
     pub format: Format,
     pub spine: Vec<Node>,
+    /// The sequence's captions, in the order they start. They stay at their times when the spine changes.
+    #[serde(default)]
+    pub captions: Vec<Caption>,
+    /// Whether the captions are drawn into the picture, in the preview and in what is written.
+    #[serde(default)]
+    pub burn_captions: bool,
     #[serde(default)]
     pub(crate) next_node: u64,
 }
 
 impl Sequence {
     pub fn new(name: impl Into<String>, format: Format) -> Sequence {
-        Sequence { name: name.into(), format, spine: Vec::new(), next_node: 1 }
+        Sequence { name: name.into(), format, spine: Vec::new(), captions: Vec::new(), burn_captions: false, next_node: 1 }
     }
 
     /// The end of the spine. Attached nodes may play past it; see [`Sequence::extent`].

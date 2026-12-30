@@ -17,7 +17,7 @@ use std::path::Path;
 use craft_audio_dsp::biquad::{Biquad, Coeffs, FilterType};
 use craft_media::isobmff::{AvcConfig, Brand, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use craft_video::h264::{Encoder, EncoderConfig, PacketFormat, RateControl, YuvFrame};
-use cutcraft_doc::{Colour, Content, Crop, Event, NodeId, Placement, Sequence, Tick, Tone, Transition};
+use cutcraft_doc::{Colour, Content, Crop, Event, NodeId, Placement, Sequence, Tick, TitleStyle, Tone, Transition};
 
 mod effects;
 mod text;
@@ -48,7 +48,12 @@ pub struct Renderer {
     sounds: HashMap<String, Result<Sound, String>>,
     /// What draws and mixes the sequences used as media inside the one this draws.
     inner: Option<Box<Renderer>>,
+    /// The last caption drawn: its text, its letter size, and its picture with how many characters it lacks.
+    caption: Option<(String, u32, Drawn)>,
 }
+
+/// Text as a picture, with how many of its characters the font lacks; `None` when there was nothing to draw.
+type Drawn = Option<(Picture, usize)>;
 
 /// How many sequences deep one may be inside another. A sequence that is, by some way round, inside itself is
 /// stopped here.
@@ -312,6 +317,28 @@ impl Renderer {
                         Ok(picture) => lay(&mut frame, &effects::apply(picture, &node.effects), Size::Fit, look),
                         Err(error) => frame.notes.push(format!("{path}: {error}")),
                     }
+                }
+            }
+        }
+        // Captions drawn into the picture lie over everything, low in the frame: not those of a sequence inside.
+        if depth == 0
+            && sequence.burn_captions
+            && let Some(caption) = cutcraft_doc::captions::at(&sequence.captions, time)
+        {
+            // A line of a caption is an eighteenth of the frame's height, light on a plate, with a line around it.
+            let style = TitleStyle { backing: 0.5, outline: 0.5, ..TitleStyle::default() };
+            let size = (f64::from(height) / 18.0).round().clamp(4.0, 2000.0) as u32;
+            if self.caption.as_ref().is_none_or(|(text, drawn_at, _)| *text != caption.text || *drawn_at != size) {
+                self.caption = Some((caption.text.clone(), size, text::picture(&caption.text, size as f32, style)));
+            }
+            if let Some((_, _, Some((picture, missing)))) = &self.caption {
+                // Its lower edge a twentieth of the frame's height above the frame's, whatever its number of lines.
+                let y = 0.45 - f64::from(picture.height) / 2.0 / f64::from(height);
+                let look =
+                    Look { placement: Placement { y, ..Placement::default() }, crop: Crop::default(), colour: Colour::default(), opacity: 1.0 };
+                lay(&mut frame, picture, Size::Own, look);
+                if *missing > 0 {
+                    frame.notes.push(format!("the caption has {missing} characters the caption font cannot draw"));
                 }
             }
         }

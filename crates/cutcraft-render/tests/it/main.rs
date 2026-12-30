@@ -843,3 +843,34 @@ fn effects_change_a_node_s_picture_each_in_its_own_way() {
         assert_eq!(cut.apply(Edit::SetEffects { id, effects }, &MediaLengths::new()), Err(cutcraft_doc::EditError::BadValue));
     }
 }
+
+#[test]
+fn captions_are_drawn_low_in_the_picture_only_when_asked_and_only_while_they_show() {
+    use cutcraft_doc::Caption;
+    let event = Event::new("Event");
+    let mut cut = sequence(320, 180);
+    let second = Tick::from_seconds_f64(1.0);
+    cut.apply(Edit::Append { node: Node::new("Rest", Content::Gap, second * 4) }, &MediaLengths::new()).unwrap_or_default();
+    let captions = vec![
+        Caption { start: second, end: second * 2, text: "Hello there".into() },
+        Caption { start: second * 2, end: second * 3, text: "Two lines\nof words".into() },
+    ];
+    cut.apply(Edit::SetCaptions { captions }, &MediaLengths::new()).unwrap();
+    let mut renderer = Renderer::new();
+    // The light in the upper and the lower half of the frame.
+    let mut halves_at = |cut: &Sequence, seconds: f64| {
+        let frame = renderer.frame(&event, cut, Tick::from_seconds_f64(seconds));
+        assert!(frame.notes.is_empty(), "{:?}", frame.notes);
+        let (upper, lower) = frame.rgba.split_at(frame.rgba.len() / 2);
+        (light(upper), light(lower))
+    };
+    let nothing = halves_at(&cut, 1.5);
+    assert_eq!(nothing.0, nothing.1, "not drawn until asked for");
+    cut.apply(Edit::BurnCaptions { on: true }, &MediaLengths::new()).unwrap();
+    let (upper, lower) = halves_at(&cut, 1.5);
+    assert!(lower > nothing.1 && upper == nothing.0, "low in the frame: {upper}, {lower} over {nothing:?}");
+    let (_, two_lines) = halves_at(&cut, 2.5);
+    assert!(two_lines > lower, "two lines are more letters: {two_lines} over {lower}");
+    assert_eq!(halves_at(&cut, 0.5), nothing, "and none before the first starts");
+    assert_eq!(halves_at(&cut, 3.5), nothing, "or after the last ends");
+}

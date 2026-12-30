@@ -874,3 +874,45 @@ fn a_list_from_elsewhere_reads_with_its_sound_below_and_its_motion() {
     cut.apply(Edit::Cut { at: second, all: false }, &lengths).unwrap();
     assert!(cut.apply(Edit::Trim { id, edge: Edge::End, delta: -frames(6) }, &lengths).is_ok());
 }
+
+#[test]
+fn captions_are_read_from_a_file_kept_in_order_and_written_as_another_kind() {
+    use cutcraft_doc::{Caption, captions};
+    let srt = b"1\n00:00:03,000 --> 00:00:04,500\n<i>Later</i>\n\n2\n00:00:01,000 --> 00:00:02,000\nFirst\nof two lines\n\n3\n00:00:05,000 --> 00:00:06,000\n\n";
+    let (read, _) = captions::read(srt, Some("srt")).unwrap();
+    let second = Tick::from_seconds_f64(1.0);
+    // In the order they start, as plain text; the one with no text is not a caption.
+    assert_eq!(read.iter().map(|caption| caption.text.as_str()).collect::<Vec<_>>(), ["First\nof two lines", "Later"]);
+    assert_eq!((read[0].start, read[0].end), (second, second * 2));
+    assert!(captions::read(b"\x00\x01 nothing like captions", None).is_err());
+
+    // They are the sequence's by one edit, which keeps them in order and takes none that is not a caption.
+    let mut sequence = three();
+    let lengths = MediaLengths::new();
+    let backwards: Vec<Caption> = read.iter().rev().cloned().collect();
+    sequence.apply(Edit::SetCaptions { captions: backwards }, &lengths).unwrap();
+    assert_eq!(sequence.captions, read);
+    assert_eq!(sequence.apply(Edit::SetCaptions { captions: read.clone() }, &lengths), Err(EditError::NothingToDo));
+    for bad in [Caption { start: second, end: second, text: "No length".into() }, Caption { start: Tick::ZERO, end: second, text: "  ".into() }] {
+        assert_eq!(sequence.apply(Edit::SetCaptions { captions: vec![bad] }, &lengths), Err(EditError::BadValue));
+    }
+    assert_eq!(sequence.captions, read, "what is refused changes nothing");
+    // Which shows when: none between them, and each from its start until just before its end.
+    let at = |seconds: f64| captions::at(&sequence.captions, Tick::from_seconds_f64(seconds)).map(|caption| caption.text.as_str());
+    assert_eq!([at(0.5), at(1.0), at(2.0), at(3.5)], [None, Some("First\nof two lines"), None, Some("Later")]);
+    // A change to the spine leaves them at their times.
+    let a = id(&sequence, "A");
+    sequence.apply(Edit::Delete { id: a }, &lengths).unwrap();
+    assert_eq!(sequence.captions, read);
+
+    // Written as another kind of file and read again, they are the same captions.
+    let vtt = captions::write(&sequence.captions, ".VTT", FrameRate::FPS_24).unwrap();
+    assert!(vtt.starts_with(b"WEBVTT"));
+    assert_eq!(captions::read(&vtt, Some("vtt")).unwrap().0, read);
+    assert!(captions::write(&sequence.captions, "doc", FrameRate::FPS_24).is_err());
+    // And they are kept with the library.
+    let mut library = library();
+    library.events[0].sequences[0] = sequence.clone();
+    let kept = Library::from_json(&library.to_json().unwrap()).unwrap();
+    assert_eq!(kept.events[0].sequences[0].captions, read);
+}

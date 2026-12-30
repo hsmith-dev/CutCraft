@@ -111,6 +111,14 @@ pub enum Edit {
         id: NodeId,
         gain_db: f64,
     },
+    /// The sequence's captions, all of them at once. They are kept in the order they start.
+    SetCaptions {
+        captions: Vec<crate::model::Caption>,
+    },
+    /// Whether the captions are drawn into the picture.
+    BurnCaptions {
+        on: bool,
+    },
     /// What is done to a node's picture before it is placed, in order: all of its effects at once.
     SetEffects {
         id: NodeId,
@@ -701,6 +709,22 @@ impl Sequence {
                     return Err(EditError::BadValue);
                 }
                 self.node_mut(id).ok_or(EditError::NoSuchNode(id))?.gain_db = gain_db;
+            }
+            Edit::SetCaptions { mut captions } => {
+                if captions.len() > crate::model::Caption::MOST || !captions.iter().all(crate::model::Caption::is_valid) {
+                    return Err(EditError::BadValue);
+                }
+                captions.sort_by_key(|caption| caption.start);
+                if self.captions == captions {
+                    return Err(EditError::NothingToDo);
+                }
+                self.captions = captions;
+            }
+            Edit::BurnCaptions { on } => {
+                if self.burn_captions == on {
+                    return Err(EditError::NothingToDo);
+                }
+                self.burn_captions = on;
             }
             Edit::SetEffects { id, effects } => {
                 if effects.len() > crate::model::Effect::MOST || !effects.iter().all(crate::model::Effect::is_valid) {

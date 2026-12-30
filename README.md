@@ -48,6 +48,8 @@ cutcraft-cli add-sequence film.cutcraft "First cut"
 cutcraft-cli edits                       # an example of every edit, as JSON
 cutcraft-cli edit film.cutcraft '{"edit":"cut","at":254016000000,"all":true}'
 cutcraft-cli export film.cutcraft cut.fcpxml   # or .otio, .xml, .edl
+cutcraft-cli captions film.cutcraft words.srt  # a caption file as the sequence's captions
+cutcraft-cli export film.cutcraft words.vtt    # the captions as another kind of caption file
 cutcraft-cli render film.cutcraft cut.mp4
 cutcraft-cli render film.cutcraft cut.wav   # the sound alone
 cutcraft-cli frame film.cutcraft still.png --seconds 1.5

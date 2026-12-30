@@ -218,10 +218,24 @@ impl Agent {
                 }
                 text(said)
             }
+            "read_captions" => {
+                let (_, mut library) = self.library(args)?;
+                let file = self.path(args, "file", Access::Read)?;
+                let (event, sequence) = (index(args, "event")?, index(args, "sequence")?);
+                let Some(into) = library.events.get_mut(event).and_then(|event| event.sequences.get_mut(sequence)) else {
+                    return Err(format!("the library has no sequence {sequence} in event {event}"));
+                };
+                let said = super::captions_in(into, &file)?;
+                self.keep(args, &library)?;
+                text(said)
+            }
             "write_timeline" => {
                 let (_, library) = self.library(args)?;
                 let (event, sequence) = sequence_of(&library, args)?;
                 let document = self.path(args, "document", Access::Write)?;
+                if super::caption_ending(&document).is_some() {
+                    return text(super::captions_out(sequence, &document)?);
+                }
                 let format = super::document_format(&document)?;
                 let mut report = Report::default();
                 let written = interchange::write(event, sequence, format, &mut report).map_err(|error| error.to_string())?;
@@ -455,13 +469,29 @@ impl Tools for Agent {
                 Effect::Files,
             ),
             tool(
-                "write_timeline",
-                "Write timeline document",
-                "Write a sequence as an FCPXML or OpenTimelineIO document, by the file's extension. Replies with what the document does not keep.",
+                "read_captions",
+                "Read captions",
+                "Read a caption file (.srt, .vtt and others) as a sequence's captions, in place of those it has. The `setCaptions` edit sets \
+                 them directly, and `burnCaptions` draws them into the picture.",
                 object(
                     json!({
                         "library": library(),
-                        "document": string("The file to write, ending in .otio, .fcpxml, .xml (XMEML) or .edl (an edit decision list, which keeps little)"),
+                        "file": string("The caption file"),
+                        "event": place("event"),
+                        "sequence": place("sequence"),
+                    }),
+                    &["library", "file"],
+                ),
+                Effect::Files,
+            ),
+            tool(
+                "write_timeline",
+                "Write timeline document",
+                "Write a sequence as a timeline document, or its captions as a caption file, by the file's extension. Replies with what the document does not keep.",
+                object(
+                    json!({
+                        "library": library(),
+                        "document": string("The file to write, ending in .otio, .fcpxml, .xml (XMEML) or .edl (an edit decision list, which keeps little); or in .srt, .vtt or another caption file's ending, for the captions alone"),
                         "event": place("event"),
                         "sequence": place("sequence"),
                     }),
@@ -570,6 +600,17 @@ mod tests {
         assert!(call("sort_media", json!({"library": library, "media": id.0, "rating": "splendid"})).0);
         assert!(call("sort_media", json!({"library": library, "media": 999, "rating": "favourite"})).0);
         assert!(call("sort_media", json!({"library": library, "media": id.0})).0);
+        // Captions come in from a file inside the roots and go out as another kind of file, and nowhere else.
+        let subtitles = inside.join("words.srt");
+        std::fs::write(&subtitles, "1\n00:00:00,000 --> 00:00:00,800\nHello\n").unwrap();
+        let (failed, text, _) = call("read_captions", json!({"library": library, "file": subtitles.to_str().unwrap()}));
+        assert!(!failed && text.starts_with("1 captions"), "{text}");
+        assert!(!call("edit", json!({"library": library, "edit": {"edit": "burnCaptions", "on": true}})).0);
+        let out = inside.join("words.vtt");
+        assert!(!call("write_timeline", json!({"library": library, "document": out.to_str().unwrap()})).0);
+        assert!(std::fs::read_to_string(&out).unwrap().contains("Hello"));
+        assert!(call("write_timeline", json!({"library": library, "document": outside.join("words.vtt").to_str().unwrap()})).0);
+        assert!(call("read_captions", json!({"library": library, "file": secret.to_str().unwrap()})).0);
         // Media is not pointed at a file outside the roots, nor at one that is not there.
         assert!(call("relink_media", json!({"library": library, "media": id.0, "file": secret.to_str().unwrap()})).0);
         assert!(call("relink_media", json!({"library": library, "media": id.0, "file": inside.join("gone.mp4").to_str().unwrap()})).0);

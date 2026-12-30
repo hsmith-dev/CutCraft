@@ -321,6 +321,9 @@ pub fn write(event: &Event, sequence: &Sequence, document: Document, report: &mu
         xmeml_version: 5,
         fcpxml_version: FcpxmlVersion::default(),
     };
+    if !sequence.captions.is_empty() {
+        report.warn(format!("the {} captions are not in the document: write them as a caption file", sequence.captions.len()));
+    }
     if document == Document::Edl {
         report.warn("an edit decision list keeps which media plays when on the spine, its speed and its markers, and nothing else".to_string());
     }
