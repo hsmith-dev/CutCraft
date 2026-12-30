@@ -47,15 +47,16 @@ enum Command {
         #[arg(long, default_value = "24")]
         rate: String,
     },
-    /// Add a piece of media to an event by describing it. The file is not opened.
+    /// Add a media file to an event. An MP4 or QuickTime file is read for its length, picture and sound.
+    /// With `--seconds`, the file is not opened and the media is as described.
     AddMedia {
         library: PathBuf,
         path: String,
         #[arg(long, default_value_t = 0)]
         event: usize,
-        /// Length in seconds.
+        /// Length in seconds, to describe the media instead of reading the file.
         #[arg(long)]
-        seconds: f64,
+        seconds: Option<f64>,
         /// The picture, as WIDTHxHEIGHT. Leave out for sound only.
         #[arg(long)]
         picture: Option<String>,
@@ -189,25 +190,35 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::AddMedia { library, path, event, seconds, picture, rate: frames, channels } => {
             let mut loaded = read(&library)?;
-            if !seconds.is_finite() || seconds <= 0.0 || seconds > 1.0e6 {
-                return Err("the length must be more than 0 seconds".into());
-            }
-            let frames = rate(&frames)?;
-            let video = match picture {
-                None => None,
-                Some(size) => match size.split_once('x').map(|(width, height)| (width.parse::<u32>(), height.parse::<u32>())) {
-                    Some((Ok(width), Ok(height))) if width > 0 && height > 0 => Some(VideoInfo { width, height, rate: frames }),
-                    _ => return Err(format!("\"{size}\" is not a picture size such as 1920x1080")),
-                },
+            let (duration, video, audio) = match seconds {
+                None => {
+                    let facts = cutcraft_media::probe(Path::new(&path)).map_err(|error| format!("{path}: {error}"))?;
+                    let video = facts.picture.map(|(width, height, rate)| VideoInfo { width, height, rate });
+                    let audio = facts.sound.map(|(sample_rate, channels)| AudioInfo { sample_rate, channels });
+                    (facts.duration, video, audio)
+                }
+                Some(seconds) => {
+                    if !seconds.is_finite() || seconds <= 0.0 || seconds > 1.0e6 {
+                        return Err("the length must be more than 0 seconds".into());
+                    }
+                    let frames = rate(&frames)?;
+                    let video = match picture {
+                        None => None,
+                        Some(size) => match size.split_once('x').map(|(width, height)| (width.parse::<u32>(), height.parse::<u32>())) {
+                            Some((Ok(width), Ok(height))) if width > 0 && height > 0 => Some(VideoInfo { width, height, rate: frames }),
+                            _ => return Err(format!("\"{size}\" is not a picture size such as 1920x1080")),
+                        },
+                    };
+                    let audio = (channels > 0).then_some(AudioInfo { sample_rate: 48_000, channels });
+                    (frames.snap_nearest(cutcraft_doc::Tick::from_seconds_f64(seconds)), video, audio)
+                }
             };
-            let audio = (channels > 0).then_some(AudioInfo { sample_rate: 48_000, channels });
             if video.is_none() && audio.is_none() {
                 return Err("media needs a picture, sound or both".into());
             }
             let id = loaded.take_asset_id();
             let name = Path::new(&path).file_name().and_then(|name| name.to_str()).unwrap_or(&path).to_string();
             let Some(into) = loaded.events.get_mut(event) else { return Err(format!("the library has no event {event}")) };
-            let duration = frames.snap_nearest(cutcraft_doc::Tick::from_seconds_f64(seconds));
             into.assets.push(Asset { id, name, path: Some(path), duration, video, audio, keywords: Vec::new(), rating: Default::default() });
             println!("media {}", id.0);
             write(&library, &loaded)

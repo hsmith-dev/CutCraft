@@ -1,0 +1,199 @@
+//! Media files: what a file holds ([`probe`]) and the picture it shows at a time ([`Movie`]).
+//!
+//! MP4 and QuickTime files are read with `craft-media`'s demuxer and decoded with `craft-video`'s
+//! H.264, HEVC and ProRes decoders. Nothing here knows about sequences.
+
+use std::path::Path;
+
+use craft_media::FileReader;
+use craft_media::isobmff::{self, Mp4File, Track, TrackKind};
+use craft_time::{FrameRate, Tick};
+use craft_video::TrackDecoder;
+use craft_video::frame::VideoFrame;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MediaError {
+    /// The file could not be read.
+    Io(String),
+    /// The file is not a kind of media CutCraft reads, or uses a codec it has no decoder for.
+    Unsupported(String),
+    /// The file is damaged.
+    Decode(String),
+    /// The file has no picture.
+    NoPicture,
+}
+
+impl std::fmt::Display for MediaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MediaError::Io(why) => write!(f, "cannot read the file: {why}"),
+            MediaError::Unsupported(why) => write!(f, "not supported: {why}"),
+            MediaError::Decode(why) => write!(f, "the file is damaged: {why}"),
+            MediaError::NoPicture => write!(f, "the file has no picture"),
+        }
+    }
+}
+
+impl std::error::Error for MediaError {}
+
+/// What a media file holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Facts {
+    pub duration: Tick,
+    /// Width, height and frame rate of the picture.
+    pub picture: Option<(u32, u32, FrameRate)>,
+    /// Sample rate and channel count of the sound.
+    pub sound: Option<(u32, u32)>,
+}
+
+fn open_file(path: &Path) -> Result<(FileReader, Mp4File), MediaError> {
+    let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !["mp4", "m4v", "mov", "m4a", "3gp"].contains(&extension.as_str()) {
+        return Err(MediaError::Unsupported(format!("CutCraft reads MP4 and QuickTime files so far, not .{extension}")));
+    }
+    let reader = FileReader::open(path).map_err(|error| MediaError::Io(error.to_string()))?;
+    let file = isobmff::open(&reader).map_err(|error| MediaError::Decode(error.to_string()))?;
+    Ok((reader, file))
+}
+
+/// The frame rate of a track: its timescale over the length of a sample from its middle.
+fn rate_of(track: &Track) -> FrameRate {
+    let middle = track.samples.get(track.samples.len() / 2).map_or(0, |sample| sample.duration);
+    if middle == 0 || track.timescale == 0 {
+        return FrameRate::FPS_24;
+    }
+    FrameRate::new(i64::from(track.timescale), i64::from(middle)).sane()
+}
+
+fn track_length(track: &Track) -> Tick {
+    Tick::from_rational(i64::try_from(track.duration).unwrap_or(i64::MAX), 1, i64::from(track.timescale.max(1)))
+}
+
+fn facts_of(file: &Mp4File) -> Facts {
+    let picture = file.track_of_kind(TrackKind::Video).and_then(|at| file.tracks.get(at));
+    let sound = file.track_of_kind(TrackKind::Audio).and_then(|at| file.tracks.get(at));
+    let movie = Tick::from_rational(i64::try_from(file.duration).unwrap_or(i64::MAX), 1, i64::from(file.timescale.max(1)));
+    // A file's own length can be 0 (some fragmented files); its tracks then say how long it is.
+    let duration = [Some(movie), picture.map(track_length), sound.map(track_length)].into_iter().flatten().max().unwrap_or(Tick::ZERO);
+    Facts {
+        duration,
+        picture: picture.and_then(|track| {
+            let params = track.codec_params();
+            let (width, height) = (params.width.unwrap_or(track.width), params.height.unwrap_or(track.height));
+            (width > 0 && height > 0).then(|| (width, height, rate_of(track)))
+        }),
+        sound: sound.and_then(|track| {
+            let params = track.codec_params();
+            Some((params.sample_rate?, u32::from(params.channels?)))
+        }),
+    }
+}
+
+/// What the file at `path` holds. Reads the file's index, not its media.
+pub fn probe(path: &Path) -> Result<Facts, MediaError> {
+    let (_, file) = open_file(path)?;
+    let facts = facts_of(&file);
+    if facts.picture.is_none() && facts.sound.is_none() {
+        return Err(MediaError::Unsupported("the file has neither picture nor sound".into()));
+    }
+    Ok(facts)
+}
+
+/// A picture, 8 bits a channel, rows from the top, red first, alpha last and not multiplied in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// How many samples past the wanted one a decoder is fed before it must have given the wanted picture.
+const REORDER: usize = 32;
+
+/// An open movie file, giving the picture at any time.
+pub struct Movie {
+    reader: FileReader,
+    file: Mp4File,
+    track: usize,
+    decoder: TrackDecoder,
+    /// The sample the decoder takes next.
+    next: usize,
+    /// Pictures the decoder gave that no request has used up, oldest first.
+    ready: Vec<VideoFrame>,
+    /// The last picture given and the sample time it belongs to.
+    last: Option<(i64, Picture)>,
+}
+
+impl Movie {
+    pub fn open(path: &Path) -> Result<Movie, MediaError> {
+        let (reader, file) = open_file(path)?;
+        let track = file.track_of_kind(TrackKind::Video).ok_or(MediaError::NoPicture)?;
+        let params = file.tracks[track].codec_params();
+        let decoder = TrackDecoder::new(&params).map_err(|error| MediaError::Unsupported(error.to_string()))?;
+        Ok(Movie { reader, file, track, decoder, next: 0, ready: Vec::new(), last: None })
+    }
+
+    pub fn facts(&self) -> Facts {
+        facts_of(&self.file)
+    }
+
+    fn feed(&mut self, index: usize) -> Result<(), MediaError> {
+        let pts = self.file.tracks[self.track].samples.get(index).map(|sample| sample.pts).ok_or(MediaError::Decode("sample out of range".into()))?;
+        let bytes = self.file.read_sample(&self.reader, self.track, index).map_err(|error| MediaError::Decode(error.to_string()))?;
+        let frames = self.decoder.decode(&bytes, pts).map_err(|error| MediaError::Decode(error.to_string()))?;
+        self.ready.extend(frames);
+        self.next = index + 1;
+        Ok(())
+    }
+
+    /// Takes the picture with sample time `pts` out of the ready ones, dropping those before it.
+    fn take(&mut self, pts: i64) -> Option<VideoFrame> {
+        let at = self.ready.iter().position(|frame| frame.pts == Some(pts))?;
+        self.ready.drain(..at);
+        Some(self.ready.remove(0))
+    }
+
+    /// The picture showing at `time` from the start of the file. Past the end, the last picture.
+    pub fn picture_at(&mut self, time: Tick) -> Result<&Picture, MediaError> {
+        let track = &self.file.tracks[self.track];
+        let scaled = time.max(Tick::ZERO).to_rational_floor(1, i64::from(track.timescale.max(1)));
+        let target = track.sample_at_presentation_time(scaled).ok_or(MediaError::NoPicture)?;
+        let pts = track.samples[target].pts;
+        let sync = track.sync_sample_before(target);
+        let count = track.samples.len();
+        if self.last.as_ref().is_some_and(|(have, _)| *have == pts) {
+            return self.last.as_ref().map(|(_, picture)| picture).ok_or(MediaError::NoPicture);
+        }
+        let mut found = self.take(pts);
+        if found.is_none() {
+            // Decoding goes on from where it is when the wanted sample is ahead in the same run of
+            // samples; otherwise it starts over from the sample that needs nothing before it.
+            let last_pts = self.last.as_ref().map(|(have, _)| *have);
+            let ahead = self.next > sync && self.next <= target + 1 && last_pts.is_none_or(|have| have < pts);
+            if !ahead {
+                self.decoder.reset().map_err(|error| MediaError::Decode(error.to_string()))?;
+                self.ready.clear();
+                self.next = sync;
+            }
+            let stop = (target + 1 + REORDER).min(count);
+            while found.is_none() && self.next < stop {
+                self.feed(self.next)?;
+                if self.next > target {
+                    found = self.take(pts);
+                }
+            }
+            if found.is_none() {
+                let rest = self.decoder.flush().map_err(|error| MediaError::Decode(error.to_string()))?;
+                self.ready.extend(rest);
+                found = self.take(pts);
+                // A flushed decoder starts again from a sample that needs nothing before it.
+                self.next = usize::MAX;
+            }
+        }
+        let frame = found.ok_or_else(|| MediaError::Decode("the decoder gave no picture for that time".into()))?;
+        let frame = craft_media_source::compositor_frame(frame, time).map_err(|error| MediaError::Decode(error.to_string()))?;
+        let rgba = frame.to_rgba8().map_err(|error| MediaError::Decode(error.to_string()))?;
+        let picture = Picture { width: frame.width, height: frame.height, rgba };
+        Ok(&self.last.insert((pts, picture)).1)
+    }
+}

@@ -15,4 +15,5 @@ craft = { workspace = true }
 craft-atomic = { workspace = true }
 craft-timeline = { workspace = true }
 cutcraft-doc = { workspace = true }
+cutcraft-media = { workspace = true }
 egui = { workspace = true }

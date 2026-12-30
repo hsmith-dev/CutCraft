@@ -2,7 +2,7 @@
 
 A video editor with a trackless, rippling sequence, written from scratch in Rust on the [Craft libraries](https://github.com/storytold/craft-libs).
 
-CutCraft is early. Today it has the editing engine, a command line, a plain window and timeline interchange. It does not yet play or render picture or sound. [docs/roadmap.md](docs/roadmap.md) says exactly what is built.
+CutCraft is early. Today it has the editing engine, a command line, a plain window, timeline interchange, and the picture of MP4 and QuickTime files in the preview. It does not yet play sound or render a movie file. [docs/roadmap.md](docs/roadmap.md) says exactly what is built.
 
 ## The idea
 
@@ -24,7 +24,7 @@ cargo test --workspace
 ```
 cutcraft-cli new film.cutcraft --name "Film"
 cutcraft-cli add-event film.cutcraft "Day 1"
-cutcraft-cli add-media film.cutcraft /media/take1.mov --seconds 60 --picture 1920x1080
+cutcraft-cli add-media film.cutcraft /media/take1.mov
 cutcraft-cli add-sequence film.cutcraft "First cut"
 cutcraft-cli edits                       # an example of every edit, as JSON
 cutcraft-cli edit film.cutcraft '{"edit":"cut","at":254016000000,"all":true}'
@@ -33,11 +33,12 @@ cutcraft-cli import film.cutcraft other.otio
 cutcraft-cli info film.cutcraft
 ```
 
-`add-media` records what you tell it; it does not open the file yet. An import or export prints a note for everything the document could not carry.
+`add-media` reads an MP4 or QuickTime file for its length, picture and sound; with `--seconds` it records what you tell it instead. An import or export prints a note for everything the document could not carry.
 
 ## Layout
 
 - `crates/cutcraft-doc`: the document, the edits, undo, and interchange. No GUI, no file access.
+- `crates/cutcraft-media`: what a media file holds, and its pictures.
 - `apps/cutcraft-cli`: the command line.
 - `apps/cutcraft`: the window.
 

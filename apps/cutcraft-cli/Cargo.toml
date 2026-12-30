@@ -15,4 +15,5 @@ clap = { workspace = true }
 craft-atomic = { workspace = true }
 craft-timeline = { workspace = true }
 cutcraft-doc = { workspace = true }
+cutcraft-media = { workspace = true }
 serde_json = { workspace = true }

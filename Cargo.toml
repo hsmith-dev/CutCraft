@@ -19,12 +19,17 @@ panic = "deny"
 
 [workspace.dependencies]
 cutcraft-doc = { path = "crates/cutcraft-doc" }
+cutcraft-media = { path = "crates/cutcraft-media" }
 # Every craft-libs crate at one rev that is merged on storytold/craft-libs `main`.
 craft-time = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }
 craft-timeline = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b", features = ["xml", "otio"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }
+craft-media = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }
+craft-video = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b", features = ["h264", "hevc-decode", "prores", "threads"] }
+craft-media-source = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }
+craft-frame = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }
 clap = { version = "4", features = ["derive"] }
 craft = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b", features = ["ui-app"] }
 egui = { version = "0.37", default-features = false }

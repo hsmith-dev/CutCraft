@@ -4,6 +4,7 @@
 //! Every change goes through [`Document::edit`] or [`Document::change`], so the window can do
 //! nothing the command line cannot.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use craft::ui::runtime::env::{RootEnv, WindowKey};
@@ -12,7 +13,10 @@ use craft::ui::shell::AppShell;
 use craft::ui::shell::app::ShellApp;
 use craft_timeline::Report;
 use cutcraft_doc::interchange::{self, Document as TimelineDocument};
-use cutcraft_doc::{AssetId, Content, Document, Edge, Edit, Event, Format, Library, Node, NodeId, Sequence, SequenceRef, Tick};
+use cutcraft_doc::{
+    Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Event, Format, Library, Node, NodeId, Sequence, SequenceRef, Tick, VideoInfo,
+};
+use cutcraft_media::Movie;
 use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 /// The height of one lane of the sequence, in points.
@@ -33,6 +37,31 @@ pub struct CutCraft {
     zoom: f32,
     /// What the last command said, shown in the status line.
     status: String,
+    /// A media file to add to the event.
+    media_path: String,
+    /// The playhead moves with the clock.
+    running: bool,
+    viewer: Viewer,
+}
+
+/// What the preview shows: the open movie files and the picture on screen.
+#[derive(Default)]
+struct Viewer {
+    /// Open files by path. A file that would not open is kept with why, so it is not tried again each frame.
+    movies: HashMap<String, Result<Movie, String>>,
+    /// The picture on screen, and the file and time it is of.
+    shown: Option<(String, Tick, egui::TextureHandle)>,
+}
+
+/// What plays at the playhead, for the preview.
+struct Playing {
+    /// The file whose picture is on top and the time in it, when a picture plays.
+    picture: Option<(String, Tick)>,
+    /// Why a node that should show a picture cannot.
+    missing: Option<String>,
+    titles: Vec<String>,
+    /// One line for each node playing, top lane first.
+    lines: Vec<String>,
 }
 
 impl CutCraft {
@@ -65,6 +94,9 @@ impl CutCraft {
             playhead: Tick::ZERO,
             zoom: 60.0,
             status,
+            media_path: String::new(),
+            running: false,
+            viewer: Viewer::default(),
         }
     }
 
@@ -91,6 +123,80 @@ impl CutCraft {
         };
         let length = asset.duration.min(Tick::from_seconds_f64(2.0));
         Some(Node::new(asset.name.clone(), Content::Media { asset: asset.id, source_in: Tick::ZERO }, length))
+    }
+
+    fn add_media(&mut self) {
+        let path = self.media_path.trim().to_string();
+        let facts = match cutcraft_media::probe(std::path::Path::new(&path)) {
+            Ok(facts) => facts,
+            Err(error) => {
+                self.status = format!("{path}: {error}");
+                return;
+            }
+        };
+        let event = self.at.event;
+        let name = std::path::Path::new(&path).file_name().and_then(|name| name.to_str()).unwrap_or(&path).to_string();
+        let added = self.document.change(|library| {
+            let id = library.take_asset_id();
+            let into = library.events.get_mut(event)?;
+            into.assets.push(Asset {
+                id,
+                name: name.clone(),
+                path: Some(path.clone()),
+                duration: facts.duration,
+                video: facts.picture.map(|(width, height, rate)| VideoInfo { width, height, rate }),
+                audio: facts.sound.map(|(sample_rate, channels)| AudioInfo { sample_rate, channels }),
+                keywords: Vec::new(),
+                rating: Default::default(),
+            });
+            Some(id)
+        });
+        self.status = match added {
+            Some(id) => {
+                self.asset = Some(id);
+                format!("Added {name} ({:.2} s)", facts.duration.seconds())
+            }
+            None => "Select an event first.".into(),
+        };
+    }
+
+    /// What plays at the playhead.
+    fn playing(&self) -> Playing {
+        let mut playing = Playing { picture: None, missing: None, titles: Vec::new(), lines: Vec::new() };
+        let (Some(event), Some(sequence)) = (self.document.library().events.get(self.at.event), self.sequence()) else { return playing };
+        let mut nodes: Vec<_> = sequence
+            .placed()
+            .into_iter()
+            .filter(|placed| {
+                !placed.node.is_gap() && placed.node.enabled && self.playhead >= placed.start && self.playhead < placed.start + placed.node.duration
+            })
+            .collect();
+        nodes.sort_by_key(|placed| -placed.lane);
+        for placed in nodes {
+            let lane = if placed.lane == 0 { "spine".to_string() } else { format!("lane {:+}", placed.lane) };
+            match &placed.node.content {
+                Content::Title { text } => {
+                    playing.titles.push(text.clone());
+                    playing.lines.push(format!("{lane}: “{text}”"));
+                }
+                Content::Media { asset, source_in } => {
+                    playing.lines.push(format!("{lane}: {}", placed.node.name));
+                    let asset = event.asset(*asset);
+                    // The picture on top is the one in the highest lane at or above the spine.
+                    if placed.lane >= 0 && playing.picture.is_none() && playing.missing.is_none() && asset.is_some_and(|asset| asset.video.is_some())
+                    {
+                        match asset.and_then(|asset| asset.path.clone()) {
+                            Some(path) => {
+                                playing.picture = Some((path, *source_in + (sequence.format.rate.snap(self.playhead) - placed.start).max(Tick::ZERO)))
+                            }
+                            None => playing.missing = Some(format!("{} has no file", placed.node.name)),
+                        }
+                    }
+                }
+                Content::Gap => {}
+            }
+        }
+        playing
     }
 
     fn save(&mut self) {
@@ -201,6 +307,10 @@ impl CutCraft {
                 library.events.push(Event::new(name));
             });
         }
+        ui.add(egui::TextEdit::singleline(&mut self.media_path).hint_text("clip.mp4 or clip.mov"));
+        if ui.button("Add media file").on_hover_text("Read the file and add it to the selected event").clicked() {
+            self.add_media();
+        }
         let library = self.document.library().clone();
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (event_index, event) in library.events.iter().enumerate() {
@@ -304,31 +414,90 @@ impl CutCraft {
         let rect = ui.available_rect_before_wrap();
         let visuals = ui.visuals().clone();
         ui.painter().rect_filled(rect, CornerRadius::ZERO, visuals.extreme_bg_color);
-        let mut lines = vec!["Picture and sound playback are not built yet.".to_string(), "Playing at the playhead:".to_string()];
-        if let Some(sequence) = self.sequence() {
-            let mut playing: Vec<_> = sequence
-                .placed()
-                .into_iter()
-                .filter(|placed| !placed.node.is_gap() && self.playhead >= placed.start && self.playhead < placed.start + placed.node.duration)
-                .collect();
-            playing.sort_by_key(|placed| -placed.lane);
-            if playing.is_empty() {
-                lines.push("nothing".into());
+        let playing = self.playing();
+        let mut note = playing.missing.clone();
+        let mut drawn = false;
+        if let Some((path, time)) = &playing.picture {
+            let current = self.viewer.shown.as_ref().is_some_and(|(shown, at, _)| shown == path && at == time);
+            if !current {
+                let movie = self
+                    .viewer
+                    .movies
+                    .entry(path.clone())
+                    .or_insert_with(|| Movie::open(std::path::Path::new(path)).map_err(|error| error.to_string()));
+                match movie {
+                    Ok(movie) => match movie.picture_at(*time) {
+                        Ok(picture) => {
+                            let image = egui::ColorImage::from_rgba_unmultiplied([picture.width as usize, picture.height as usize], &picture.rgba);
+                            let texture = ui.ctx().load_texture("cutcraft preview", image, egui::TextureOptions::LINEAR);
+                            self.viewer.shown = Some((path.clone(), *time, texture));
+                        }
+                        Err(error) => note = Some(format!("{path}: {error}")),
+                    },
+                    Err(error) => note = Some(format!("{path}: {error}")),
+                }
             }
-            for placed in playing {
-                let what = match &placed.node.content {
-                    Content::Title { text } => format!("“{text}”"),
-                    _ => placed.node.name.clone(),
-                };
-                lines.push(if placed.lane == 0 { format!("spine: {what}") } else { format!("lane {:+}: {what}", placed.lane) });
+            if note.is_none()
+                && let Some((_, _, texture)) = &self.viewer.shown
+            {
+                let size = texture.size_vec2();
+                let scale = (rect.width() / size.x).min(rect.height() / size.y);
+                let fitted = Rect::from_center_size(rect.center(), size * scale);
+                ui.painter().image(texture.id(), fitted, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+                for (row, title) in playing.titles.iter().enumerate() {
+                    let at = pos2(fitted.center().x, fitted.bottom() - 24.0 - 30.0 * row as f32);
+                    ui.painter().text(at + vec2(1.0, 1.0), Align2::CENTER_BOTTOM, title, FontId::proportional(24.0), egui::Color32::BLACK);
+                    ui.painter().text(at, Align2::CENTER_BOTTOM, title, FontId::proportional(24.0), egui::Color32::WHITE);
+                }
+                drawn = true;
             }
         }
-        ui.painter().text(rect.center(), Align2::CENTER_CENTER, lines.join("\n"), FontId::proportional(14.0), visuals.text_color());
+        if !drawn {
+            let mut lines = Vec::new();
+            if let Some(note) = note {
+                lines.push(note);
+            }
+            if playing.lines.is_empty() {
+                lines.push("Nothing plays at the playhead.".into());
+            }
+            lines.extend(playing.lines);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, lines.join("\n"), FontId::proportional(14.0), visuals.text_color());
+        }
         ui.allocate_rect(rect, Sense::hover());
+    }
+
+    /// Moves the playhead with the clock while playing, and stops at the end.
+    fn advance(&mut self, ui: &mut Ui) {
+        // Space starts and stops playing, unless a text field has the keys.
+        if !ui.ctx().egui_wants_keyboard_input() && ui.input(|input| input.key_pressed(egui::Key::Space)) {
+            self.running = !self.running;
+        }
+        if !self.running {
+            return;
+        }
+        let Some((end, rate)) = self.sequence().map(|sequence| (sequence.extent(), sequence.format.rate)) else {
+            self.running = false;
+            return;
+        };
+        let step = Tick::from_seconds_f64(f64::from(ui.input(|input| input.stable_dt).min(0.25)));
+        self.playhead += step;
+        if self.playhead >= end {
+            self.playhead = rate.snap(end);
+            self.running = false;
+        }
+        ui.ctx().request_repaint();
     }
 
     fn tools(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
+            if ui.button(if self.running { "Pause" } else { "Play" }).on_hover_text("Space. Picture only: sound does not play yet").clicked() {
+                self.running = !self.running;
+            }
+            if ui.button("To start").clicked() {
+                self.playhead = Tick::ZERO;
+                self.running = false;
+            }
+            ui.separator();
             if ui.button("Append").on_hover_text("Put the selected media at the end of the spine").clicked()
                 && let Some(node) = self.node_of_selected_media()
             {
@@ -478,6 +647,7 @@ impl CutCraft {
     }
 
     fn body(&mut self, ui: &mut Ui) {
+        self.advance(ui);
         egui::Panel::top("cutcraft top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("cutcraft status").show(ui, |ui| {
             let status = if self.status.is_empty() { "Ready" } else { &self.status };

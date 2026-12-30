@@ -5,8 +5,9 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Area | Capability | State |
 | --- | --- | --- |
 | Library | Libraries of events holding media and sequences, saved as one `.cutcraft` file written in one step | Built |
-| Library | Media described by hand (`cutcraft-cli add-media`) | Built |
-| Library | Media read from files: length, picture size, frame rate, sound layout | Not started (`craft-media`, `craft-media-source`) |
+| Library | Media described by hand (`cutcraft-cli add-media --seconds`) | Built |
+| Library | MP4 and QuickTime files read for their length, picture size, frame rate and sound layout | Built |
+| Library | Other containers (Matroska, MXF, AVI, transport streams), stills and sound files | Not started (`craft-media`, `craft-audio`) |
 | Library | Keywords, favourite and rejected ratings, filtered collections | Model only: stored, no interface |
 | Sequence | Trackless spine that ripples; gaps as nodes; nodes attached in lanes above and below | Built |
 | Sequence | Append, insert, overwrite, attach | Built |
@@ -17,12 +18,15 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Sequence | Markers on nodes | Engine only |
 | Sequence | Nested sequences, alternate takes in one node, grouped camera angles | Not started |
 | Sequence | Secondary rows of attached nodes that ripple among themselves | Not started |
-| Playback | Picture and sound playback, scrubbing under the pointer | Not started (`craft-video`, `craft-audio`, `craft-timeline`'s clock and frame server) |
+| Playback | The picture at the playhead, from H.264, HEVC and ProRes in MP4 and QuickTime files | Built: the topmost picture only, decoded on the interface thread, drawn to fit |
+| Playback | Play and pause | Built for picture, at the speed decoding allows; no frame cache or background decoding yet (`craft-timeline`'s clock and frame server) |
+| Playback | Sound | Not started (`craft-audio`) |
+| Playback | Layering pictures by opacity, scaling to the sequence's frame | Not started |
 | Picture | Opacity | Stored and exchanged; not rendered |
 | Picture | Position, scale, rotation, crop, keyframes | Not started |
 | Picture | Transitions | Not started; dropped on import, with a note |
 | Picture | Colour correction, scopes, looks | Not started (`craft-scopes`, `craft-cms`) |
-| Picture | Titles | Text only: stored, not rendered; not carried by FCPXML, with a note |
+| Picture | Titles | Plain text drawn over the preview; no fonts, placement or styles; not carried by FCPXML, with a note |
 | Picture | Speed changes, freeze frames | Not started; dropped on import, with a note |
 | Sound | Gain per node | Stored and exchanged; not rendered |
 | Sound | Roles for sorting and exporting stems | Free-text label only |
