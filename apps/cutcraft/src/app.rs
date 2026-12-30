@@ -2980,6 +2980,13 @@ mod tests {
         let mut fixture = craft::ui::testing::app_fixture(app.clone());
         fixture.window(vec2(1440.0, 900.0)).pixels_per_point(2.0).record_paint();
         fixture.settle();
+        // What `CUTCRAFT_TEST_CLICK` names is clicked first, one after another: "Sequence" opens that menu.
+        for name in std::env::var("CUTCRAFT_TEST_CLICK").unwrap_or_default().split(',').filter(|name| !name.is_empty()) {
+            let target = fixture.by_label(name).unwrap();
+            fixture.click(&target);
+            // Long enough for what opened to have finished appearing.
+            fixture.advance(1.0).settle();
+        }
         let paint = fixture.take_paint().unwrap();
         let mut renderer = craft::ui::testing::snapshot::Renderer::new();
         let image = renderer.render(fixture.ctx(), paint).unwrap();

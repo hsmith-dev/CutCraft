@@ -33,7 +33,7 @@ Each run of the [CI workflow](.github/workflows/ci.yml) checks, tests and builds
 
 The window's menus (File, Edit, Mark, Sequence, View) hold everything it does; files are opened, saved and exported through the system's file chooser, and files dropped on the window are added too. Where no chooser can be shown, **View → Type file names** shows a row to type them in.
 
-To look at the window where there is no screen, one trial draws it to a picture: `CUTCRAFT_TEST_PICTURE=window.png cargo test -p cutcraft picture_file` (and `CUTCRAFT_TEST_LIBRARY=film.cutcraft` to draw it on a library).
+To look at the window where there is no screen, one trial draws it to a picture: `CUTCRAFT_TEST_PICTURE=window.png cargo test -p cutcraft picture_file` (with `CUTCRAFT_TEST_LIBRARY=film.cutcraft` to draw it on a library, and `CUTCRAFT_TEST_CLICK=Sequence` to click something first, such as a menu).
 
 ## Command line
 
