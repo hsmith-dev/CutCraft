@@ -2531,6 +2531,7 @@ name = "cutcraft-doc"
 version = "0.1.0"
 dependencies = [
  "craft-captions",
+ "craft-cms",
  "craft-time",
  "craft-timeline",
  "serde",

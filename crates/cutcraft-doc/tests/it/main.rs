@@ -367,6 +367,7 @@ fn documents_keep_how_a_node_is_placed_faded_and_dissolved() {
         shadows: [0.0625, 0.0, -0.0625],
         midtones: [1.0, 1.5, 1.0],
         highlights: [1.25, 1.0, 0.75],
+        ..Default::default()
     };
     (node.fade_in, node.fade_out, node.dissolve) = (frames(2), frames(4), frames(2));
     node.speed = 2.0;
@@ -947,4 +948,51 @@ fn media_is_fitted_to_a_stretch_by_its_speed_and_nothing_else_moves() {
         assert_eq!(sequence.apply(edit, &media()), Err(why));
     }
     assert_eq!(sequence, before);
+}
+
+#[test]
+fn a_colour_look_is_read_from_a_table_file_kept_in_its_event_and_taken_off_with_it() {
+    use cutcraft_doc::looks;
+    // A table of two steps that swaps red and blue: red changes fastest in the file.
+    let mut cube = String::from("TITLE \"Swapped\"\nLUT_3D_SIZE 2\n");
+    for blue in 0..2 {
+        for green in 0..2 {
+            for red in 0..2 {
+                cube.push_str(&format!("{blue}.0 {green}.0 {red}.0\n"));
+            }
+        }
+    }
+    let (title, size, data) = looks::read("swapped.cube", cube.as_bytes()).unwrap();
+    assert_eq!((title.as_str(), size, data.len()), ("Swapped", 2, 24));
+    assert!(looks::read("words.cube", b"not a table").is_err());
+
+    let mut library = library();
+    let event = &mut library.events[0];
+    let look_id = event.add_look(&title, size, data.clone()).unwrap();
+    assert_eq!(event.add_look("Short", 3, data.clone()), None, "a table with too few entries is not a look");
+    let look = &event.looks[0];
+    // Between its entries a colour is between what they say.
+    let [red, green, blue] = look.sample([0.75, 0.5, 0.0]);
+    assert!((red - 0.0).abs() < 1e-6 && (green - 0.5).abs() < 1e-6 && (blue - 0.75).abs() < 1e-6, "{red}, {green}, {blue}");
+
+    // A node is put through it by its colour settings; with the look gone, the node is as it was.
+    let lengths = event.media_lengths();
+    let node = id(&event.sequences[0], "A");
+    let colour = cutcraft_doc::Colour { look: Some(look_id), look_strength: 0.5, ..Default::default() };
+    event.sequences[0].apply(Edit::SetColour { id: node, colour }, &lengths).unwrap();
+    let too_much = cutcraft_doc::Colour { look_strength: 1.5, ..colour };
+    assert_eq!(event.sequences[0].apply(Edit::SetColour { id: node, colour: too_much }, &lengths), Err(EditError::BadValue));
+    // A timeline document does not carry the look, and says so.
+    let mut report = Report::default();
+    let text = interchange::write(event, &event.sequences[0], Doc::Otio, &mut report).unwrap();
+    assert!(report.warnings().any(|entry| entry.message.contains("colour looks")), "{report:?}");
+    let mut into = Library::new("Read");
+    let read = interchange::read(&text, Doc::Otio, "Read", &mut into, &mut Report::default()).unwrap();
+    assert!(read.sequences[0].placed().iter().all(|placed| placed.node.colour.look.is_none()));
+    // It is kept with the library.
+    let kept = Library::from_json(&library.to_json().unwrap()).unwrap();
+    assert_eq!(kept.events[0].looks, library.events[0].looks);
+    let event = &mut library.events[0];
+    assert!(event.remove_look(look_id) && !event.remove_look(look_id));
+    assert_eq!(event.sequences[0].spine[0].colour.look, None);
 }

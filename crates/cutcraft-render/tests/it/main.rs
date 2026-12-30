@@ -907,3 +907,46 @@ fn a_sequence_s_loudness_follows_its_gain_and_silence_has_none() {
     let silent = cutcraft_render::loudness(&event, &cut, |_, _| true).unwrap();
     assert_eq!((silent.integrated, silent.true_peak, silent.said().as_str()), (None, None, "silent"));
 }
+
+#[test]
+fn a_node_put_through_a_colour_look_shows_what_the_look_makes_of_its_colours() {
+    let mut event = Event::new("Event");
+    let mut cut = sequence(160, 90);
+    let second = Tick::from_seconds_f64(1.0);
+    cut.apply(Edit::Append { node: Node::new("Words", Content::Title { text: "HHHH".into() }, second) }, &MediaLengths::new()).unwrap();
+    let id = cut.spine[0].id;
+    // Orange letters, and a look that swaps red and blue.
+    let style = cutcraft_doc::TitleStyle { colour: [255, 128, 0], ..Default::default() };
+    cut.apply(Edit::SetTitleStyle { id, style }, &MediaLengths::new()).unwrap();
+    let mut data = Vec::new();
+    for blue in 0..2 {
+        for green in 0..2 {
+            for red in 0..2 {
+                data.extend([blue as f32, green as f32, red as f32]);
+            }
+        }
+    }
+    let look = event.add_look("Swapped", 2, data).unwrap();
+    let mut renderer = Renderer::new();
+    let mut with = |event: &Event, cut: &mut Sequence, colour: Colour| {
+        let _ = cut.apply(Edit::SetColour { id, colour }, &MediaLengths::new());
+        let frame = renderer.frame(event, cut, Tick::ZERO);
+        (channels(&frame), frame.notes)
+    };
+    let ([red, green, blue], _) = with(&event, &mut cut, Colour::default());
+    assert!(red > green && green > blue && blue == 0);
+    let (swapped, notes) = with(&event, &mut cut, Colour { look: Some(look), ..Colour::default() });
+    assert!(notes.is_empty(), "{notes:?}");
+    let near = |a: u64, b: u64| a.abs_diff(b) <= b / 50 + 200;
+    assert!(swapped[0] == 0 && near(swapped[1], green) && near(swapped[2], red), "{swapped:?} of {:?}", [red, green, blue]);
+    // Half of the look is half way there, and none of it is the picture as it was.
+    let (half, _) = with(&event, &mut cut, Colour { look: Some(look), look_strength: 0.5, ..Colour::default() });
+    assert!(near(half[0], red / 2) && near(half[2], red / 2), "{half:?}");
+    assert_eq!(with(&event, &mut cut, Colour { look: Some(look), look_strength: 0.0, ..Colour::default() }).0, [red, green, blue]);
+    // The other settings come first: with no colour left, there is nothing for the look to swap.
+    let (grey, _) = with(&event, &mut cut, Colour { look: Some(look), saturation: 0.0, ..Colour::default() });
+    assert!(grey[0] == grey[1] && grey[1] == grey[2], "{grey:?}");
+    // A look the event has not got is said, and the picture is as it was.
+    let (lost, notes) = with(&event, &mut cut, Colour { look: Some(99), ..Colour::default() });
+    assert!(lost == [red, green, blue] && notes.iter().any(|note| note.contains("colour look")), "{notes:?}");
+}

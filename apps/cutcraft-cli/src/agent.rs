@@ -72,7 +72,12 @@ impl Agent {
                 craft_atomic::write_new(&path, made.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))?;
                 text(format!("Made {}", path.display()))
             }
-            "library_info" => text(self.library(args)?.1.to_json().map_err(|error| error.to_string())?),
+            "library_info" => {
+                let (_, mut library) = self.library(args)?;
+                // A colour look's table is thousands of numbers that say nothing to a reader: its name and size do.
+                library.events.iter_mut().flat_map(|event| &mut event.looks).for_each(|look| look.data.clear());
+                text(library.to_json().map_err(|error| error.to_string())?)
+            }
             "add_event" => {
                 let (_, mut library) = self.library(args)?;
                 library.events.push(Event::new(args["name"].as_str().unwrap_or("Event")));
@@ -129,6 +134,13 @@ impl Agent {
                 let said = super::sort(event_mut(&mut library, args)?, media, args["rating"].as_str(), args["keywords"].as_str())?;
                 self.keep(args, &library)?;
                 text(format!("media {media}: {said}"))
+            }
+            "add_look" => {
+                let (_, mut library) = self.library(args)?;
+                let file = self.path(args, "file", Access::Read)?;
+                let said = super::add_look(event_mut(&mut library, args)?, &file, args["name"].as_str())?;
+                self.keep(args, &library)?;
+                text(said)
             }
             "relink_media" => {
                 let (_, mut library) = self.library(args)?;
@@ -331,7 +343,7 @@ impl Tools for Agent {
             tool(
                 "library_info",
                 "Library",
-                "Everything in a library, as JSON: its events, their media and sequences, and every node with its number and settings.",
+                "Everything in a library, as JSON: its events, their media and sequences, and every node with its number and settings. A colour look is listed by its number, name and size, without its table.",
                 object(json!({"library": library()}), &["library"]),
                 Effect::ReadOnly,
             ),
@@ -379,6 +391,22 @@ impl Tools for Agent {
                         "keywords": string("All the media's keywords, with commas between them. Left as they are when left out"),
                     }),
                     &["library", "media"],
+                ),
+                Effect::Files,
+            ),
+            tool(
+                "add_look",
+                "Add colour look",
+                "Keep a colour look in an event, read from a look-up table file (.cube, .3dl or .look). Replies with its number, which the \
+                 `setColour` edit's `look` puts a node through, as much as its `lookStrength` says.",
+                object(
+                    json!({
+                        "library": library(),
+                        "file": string("The look-up table file"),
+                        "name": string("The look's name. The table's title or the file's name when left out"),
+                        "event": place("event"),
+                    }),
+                    &["library", "file"],
                 ),
                 Effect::Files,
             ),
@@ -615,6 +643,15 @@ mod tests {
         assert!(call("sort_media", json!({"library": library, "media": id.0, "rating": "splendid"})).0);
         assert!(call("sort_media", json!({"library": library, "media": 999, "rating": "favourite"})).0);
         assert!(call("sort_media", json!({"library": library, "media": id.0})).0);
+        // A colour look comes from a table file inside the roots, and is listed with the library.
+        let cube = inside.join("plain.cube");
+        std::fs::write(&cube, "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n").unwrap();
+        let (failed, text, _) = call("add_look", json!({"library": library, "file": cube.to_str().unwrap()}));
+        assert!(!failed && text.starts_with("look 1: plain"), "{text}");
+        let info = call("library_info", json!({"library": library})).1;
+        assert!(info.contains("\"name\": \"plain\"") || info.contains("\"name\":\"plain\""), "{info}");
+        assert!(info.contains("\"data\": []") || info.contains("\"data\":[]"), "the table itself is left out: {info}");
+        assert!(call("add_look", json!({"library": library, "file": secret.to_str().unwrap()})).0);
         // Captions come in from a file inside the roots and go out as another kind of file, and nowhere else.
         let subtitles = inside.join("words.srt");
         std::fs::write(&subtitles, "1\n00:00:00,000 --> 00:00:00,800\nHello\n").unwrap();

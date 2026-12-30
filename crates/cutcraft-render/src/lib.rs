@@ -17,7 +17,7 @@ use std::path::Path;
 use craft_audio_dsp::biquad::{Biquad, Coeffs, FilterType};
 use craft_media::isobmff::{AvcConfig, Brand, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use craft_video::h264::{Encoder, EncoderConfig, PacketFormat, RateControl, YuvFrame};
-use cutcraft_doc::{Colour, Content, Crop, Event, NodeId, Placement, Sequence, Tick, TitleStyle, Tone, Transition};
+use cutcraft_doc::{Colour, ColourLook, Content, Crop, Event, NodeId, Placement, Sequence, Tick, TitleStyle, Tone, Transition};
 
 mod effects;
 mod text;
@@ -91,11 +91,13 @@ enum Size {
 
 /// How a picture looks: where it sits, what is cut away, how it is coloured and how much of what is under it shows.
 #[derive(Clone, Copy)]
-struct Look {
+struct Look<'a> {
     placement: Placement,
     crop: Crop,
     colour: Colour,
     opacity: f64,
+    /// The colour look the picture is put through after its colour settings, and how much of it shows.
+    through: Option<(&'a ColourLook, f64)>,
 }
 
 /// A [`Colour`] worked out for every value a channel can have. Exposure and warmth change how much light there
@@ -145,7 +147,7 @@ impl Grade {
 
 /// Lays `over` on `frame`, placed, turned, cropped and coloured as `look` says.
 fn lay(frame: &mut Frame, over: &Picture, size: Size, look: Look) {
-    let Look { placement, crop, colour, opacity } = look;
+    let Look { placement, crop, colour, opacity, through } = look;
     let grade = Grade::of(colour);
     if over.width == 0 || over.height == 0 || over.rgba.len() < over.width as usize * over.height as usize * 4 {
         return;
@@ -202,6 +204,10 @@ fn lay(frame: &mut Frame, over: &Picture, size: Size, look: Look) {
             let out = (y * frame.width as usize + x) * 4;
             let pixel = [read(0), read(1), read(2)];
             let pixel = grade.as_ref().map_or(pixel, |grade| grade.apply(pixel));
+            let pixel = through.map_or(pixel, |(table, strength)| {
+                let looked = table.sample(pixel.map(|value| value / 255.0));
+                [0, 1, 2].map(|channel| pixel[channel] + (looked[channel] * 255.0 - pixel[channel]) * strength)
+            });
             for (channel, value) in pixel.into_iter().enumerate() {
                 let under = f64::from(frame.rgba[out + channel]);
                 frame.rgba[out + channel] = (value * cover + under * (1.0 - cover)).round().clamp(0.0, 255.0) as u8;
@@ -257,7 +263,16 @@ impl Renderer {
                 Transition::SlideFromBottom => placement.y += yet,
                 Transition::Dissolve | Transition::Dip => {}
             }
-            let look = Look { placement, crop, colour: node.colour, opacity: opacity * level };
+            let through = node.colour.look.filter(|_| node.colour.look_strength > 0.0).and_then(|id| {
+                let found = event.looks.iter().find(|look| look.id == id);
+                if found.is_none() {
+                    frame.notes.push(format!("\"{}\" is put through a colour look the event does not have", node.name));
+                }
+                Some((found?, node.colour.look_strength))
+            });
+            // The look is not a setting to work out curves for.
+            let colour = Colour { look: None, look_strength: 1.0, ..node.colour };
+            let look = Look { placement, crop, colour, opacity: opacity * level, through };
             match &node.content {
                 Content::Gap => {}
                 Content::Title { text } => {
@@ -334,8 +349,13 @@ impl Renderer {
             if let Some((_, _, Some((picture, missing)))) = &self.caption {
                 // Its lower edge a twentieth of the frame's height above the frame's, whatever its number of lines.
                 let y = 0.45 - f64::from(picture.height) / 2.0 / f64::from(height);
-                let look =
-                    Look { placement: Placement { y, ..Placement::default() }, crop: Crop::default(), colour: Colour::default(), opacity: 1.0 };
+                let look = Look {
+                    placement: Placement { y, ..Placement::default() },
+                    crop: Crop::default(),
+                    colour: Colour::default(),
+                    opacity: 1.0,
+                    through: None,
+                };
                 lay(&mut frame, picture, Size::Own, look);
                 if *missing > 0 {
                     frame.notes.push(format!("the caption has {missing} characters the caption font cannot draw"));

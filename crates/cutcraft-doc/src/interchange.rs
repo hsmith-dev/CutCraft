@@ -321,6 +321,10 @@ pub fn write(event: &Event, sequence: &Sequence, document: Document, report: &mu
         xmeml_version: 5,
         fcpxml_version: FcpxmlVersion::default(),
     };
+    let looked = sequence.placed().iter().filter(|placed| placed.node.colour.look.is_some()).count();
+    if looked > 0 {
+        report.warn(format!("the colour looks of {looked} nodes are not in the document"));
+    }
     if !sequence.captions.is_empty() {
         report.warn(format!("the {} captions are not in the document: write them as a caption file", sequence.captions.len()));
     }
@@ -592,7 +596,8 @@ fn node_of(project: &Project, clip: &TrackItem, assets: &BTreeMap<ItemId, AssetI
         report.warn(format!("\"{}\" plays at a speed CutCraft does not have, and plays at its own speed instead", node.name));
     }
     node.backwards = clip.reverse && matches!(node.content, Content::Media { .. });
-    node.colour = extra.colour.filter(Colour::is_valid).unwrap_or_default();
+    // A look is the event's, and the event read is a new one without it.
+    node.colour = Colour { look: None, ..extra.colour.filter(Colour::is_valid).unwrap_or_default() };
     node.keyframes = extra.keyframes.into_iter().filter(Keyframe::is_valid).collect();
     node.keyframes.sort_by_key(|keyframe| keyframe.offset);
     node.keyframes.dedup_by_key(|keyframe| keyframe.offset);

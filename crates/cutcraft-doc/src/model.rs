@@ -439,15 +439,79 @@ pub struct Colour {
     /// decision list. 1 leaves them.
     #[serde(default = "ones")]
     pub highlights: [f64; 3],
+    /// The event's colour look the picture is put through after all of the above, by its number.
+    #[serde(default)]
+    pub look: Option<u32>,
+    /// How much of the look shows, from 0, which leaves the picture as it was, to 1.
+    #[serde(default = "one")]
+    pub look_strength: f64,
 }
 
 fn ones() -> [f64; 3] {
     [1.0; 3]
 }
 
+fn one() -> f64 {
+    1.0
+}
+
+/// A colour look: a table that says what each colour becomes, as a `.cube` file holds one. It has `size` steps
+/// of red, of green and of blue, and three numbers from 0 to 1 for each of their `size`³ meetings, red changing
+/// fastest.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColourLook {
+    pub id: u32,
+    pub name: String,
+    pub size: u32,
+    pub data: Vec<f32>,
+}
+
+impl ColourLook {
+    /// The most steps a look kept in an event has along each colour. A larger table is sampled down to it.
+    pub const MOST_STEPS: u32 = 33;
+
+    pub fn is_valid(&self) -> bool {
+        let entries = (self.size as usize).pow(3) * 3;
+        (2..=ColourLook::MOST_STEPS).contains(&self.size) && self.data.len() == entries && self.data.iter().all(|value| (0.0..=1.0).contains(value))
+    }
+
+    /// What the colour `rgb`, each part from 0 to 1, becomes: from the eight nearest entries of the table.
+    pub fn sample(&self, rgb: [f64; 3]) -> [f64; 3] {
+        let size = self.size as usize;
+        if size < 2 || self.data.len() < size * size * size * 3 {
+            return rgb;
+        }
+        let place = rgb.map(|value| value.clamp(0.0, 1.0) * (size - 1) as f64);
+        let low = place.map(|value| (value.floor() as usize).min(size - 2));
+        let part = [place[0] - low[0] as f64, place[1] - low[1] as f64, place[2] - low[2] as f64];
+        let mut out = [0.0; 3];
+        for corner in 0..8usize {
+            let (r, g, b) = (corner & 1, (corner >> 1) & 1, (corner >> 2) & 1);
+            let weight =
+                [(r, part[0]), (g, part[1]), (b, part[2])].iter().map(|(far, part)| if *far == 1 { *part } else { 1.0 - part }).product::<f64>();
+            let at = (((low[2] + b) * size + low[1] + g) * size + low[0] + r) * 3;
+            for (channel, value) in out.iter_mut().enumerate() {
+                *value += weight * f64::from(self.data[at + channel]);
+            }
+        }
+        out
+    }
+}
+
 impl Default for Colour {
     fn default() -> Colour {
-        Colour { exposure: 0.0, contrast: 1.0, saturation: 1.0, warmth: 0.0, shadows: [0.0; 3], midtones: ones(), highlights: ones() }
+        Colour {
+            exposure: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            warmth: 0.0,
+            shadows: [0.0; 3],
+            midtones: ones(),
+            highlights: ones(),
+            look: None,
+            look_strength: 1.0,
+        }
     }
 }
 
@@ -462,6 +526,7 @@ impl Colour {
             && (0.0..=4.0).contains(&self.contrast)
             && (0.0..=4.0).contains(&self.saturation)
             && self.warmth.abs() <= 1.0
+            && (0.0..=1.0).contains(&self.look_strength)
     }
 }
 
@@ -934,11 +999,14 @@ pub struct Event {
     pub name: String,
     pub assets: Vec<Asset>,
     pub sequences: Vec<Sequence>,
+    /// The colour looks the event's nodes can be put through.
+    #[serde(default)]
+    pub looks: Vec<ColourLook>,
 }
 
 impl Event {
     pub fn new(name: impl Into<String>) -> Event {
-        Event { name: name.into(), assets: Vec::new(), sequences: Vec::new() }
+        Event { name: name.into(), assets: Vec::new(), sequences: Vec::new(), looks: Vec::new() }
     }
 
     pub fn asset(&self, id: AssetId) -> Option<&Asset> {
@@ -1006,6 +1074,29 @@ impl Event {
             asset.keywords = keywords;
         }
         true
+    }
+
+    /// Keeps a colour look in the event and gives its number. `None` when the table is not one: see
+    /// [`ColourLook::is_valid`].
+    pub fn add_look(&mut self, name: &str, size: u32, data: Vec<f32>) -> Option<u32> {
+        let id = self.looks.iter().map(|look| look.id).max().map_or(1, |most| most + 1);
+        let look = ColourLook { id, name: name.to_string(), size, data };
+        look.is_valid().then(|| self.looks.push(look))?;
+        Some(id)
+    }
+
+    /// Takes a colour look out of the event, and off every node that was put through it. `false` if there is none.
+    pub fn remove_look(&mut self, id: u32) -> bool {
+        let before = self.looks.len();
+        self.looks.retain(|look| look.id != id);
+        fn clear(node: &mut Node, id: u32) {
+            if node.colour.look == Some(id) {
+                node.colour.look = None;
+            }
+            node.attached.iter_mut().for_each(|attached| clear(&mut attached.node, id));
+        }
+        self.sequences.iter_mut().flat_map(|sequence| &mut sequence.spine).for_each(|node| clear(node, id));
+        self.looks.len() < before
     }
 
     /// How far into the file of media `id` the event's sequences play, by the nodes on it and on groups it is an

@@ -98,6 +98,8 @@ enum Choice {
     Still,
     /// The file the chosen media is now.
     Relink,
+    /// A look-up table file to keep in the event as a colour look.
+    Look,
     /// A caption file to read as the sequence's captions.
     Captions,
     /// Where to write the sequence's captions.
@@ -474,6 +476,7 @@ impl CutCraft {
                             }
                             Choice::Still => self.write_still(&ending_in(&path, &["png"], "png")),
                             Choice::Relink => self.relink(&path),
+                            Choice::Look => self.add_look(&path),
                             Choice::Captions => self.read_captions(&path),
                             Choice::WriteCaptions => self.write_captions(&ending_in(&path, &cutcraft_doc::captions::endings(), "srt")),
                         }
@@ -860,6 +863,32 @@ impl CutCraft {
                 }
             }
         });
+    }
+
+    /// Reads the look-up table file at `path`, keeps it in the event as a colour look, and puts the selected node
+    /// through it.
+    fn add_look(&mut self, path: &std::path::Path) {
+        let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("");
+        let read = std::fs::read(path).map_err(|error| error.to_string()).and_then(|bytes| cutcraft_doc::looks::read(file_name, &bytes));
+        let (title, size, data) = match read {
+            Ok(read) => read,
+            Err(why) => {
+                self.status = format!("{}: {why}", path.display());
+                return;
+            }
+        };
+        let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("Look");
+        let name = if title.trim().is_empty() { stem.to_string() } else { title };
+        let event = self.at.event;
+        let added = self.document.change(|library| library.events.get_mut(event)?.add_look(&name, size, data));
+        let Some(look) = added else {
+            self.status = format!("{}: not a table CutCraft can keep", path.display());
+            return;
+        };
+        self.status = format!("Added the colour look {name}");
+        if let Some((id, colour)) = self.node.and_then(|id| Some((id, self.sequence()?.node(id)?.colour))) {
+            self.edit(Edit::SetColour { id, colour: cutcraft_doc::Colour { look: Some(look), ..colour } });
+        }
     }
 
     /// Reads the caption file at `path` as the sequence's captions, in place of those it has.
@@ -1363,6 +1392,39 @@ impl CutCraft {
                         coloured |= ui.add(egui::DragValue::new(value).range(range.clone()).speed(0.005).prefix(channel)).changed();
                     }
                 });
+            }
+            // The event's colour looks: the node is put through one of them, or none, after the settings above.
+            let looks: Vec<(u32, String)> = self
+                .document
+                .library()
+                .events
+                .get(self.at.event)
+                .map(|event| event.looks.iter().map(|look| (look.id, look.name.clone())).collect())
+                .unwrap_or_default();
+            ui.horizontal_wrapped(|ui| {
+                let named = |id: Option<u32>| match id {
+                    None => "None".to_string(),
+                    Some(id) => {
+                        looks.iter().find(|(look, _)| *look == id).map_or_else(|| "A look that is gone".to_string(), |(_, name)| name.clone())
+                    }
+                };
+                egui::ComboBox::from_label("Look").selected_text(named(colour.look)).show_ui(ui, |ui| {
+                    coloured |= ui.selectable_value(&mut colour.look, None, "None").changed();
+                    for (look, name) in &looks {
+                        coloured |= ui.selectable_value(&mut colour.look, Some(*look), name).changed();
+                    }
+                });
+                if ui
+                    .small_button("Add look…")
+                    .on_hover_text("Keep a look-up table file (.cube, .3dl or .look) in the event as a colour look")
+                    .clicked()
+                {
+                    let dialog = FileDialog::open().title("Add a colour look").filter("Look-up tables", &cutcraft_doc::looks::ENDINGS);
+                    self.choosers.ask(dialog, Choice::Look);
+                }
+            });
+            if colour.look.is_some() {
+                coloured |= ui.add(egui::Slider::new(&mut colour.look_strength, 0.0..=1.0).text("How much of the look")).changed();
             }
             if coloured {
                 self.edit(Edit::SetColour { id, colour });
@@ -2521,6 +2583,31 @@ mod tests {
         app.running = true;
         frame(&mut app, &context, Vec::new());
         assert_eq!(app.skim, None);
+    }
+
+    /// A look-up table file chosen for a node is kept in the event as a colour look, and the node is put through it.
+    #[test]
+    fn a_colour_look_chosen_from_a_file_is_kept_and_the_node_put_through_it() {
+        let folder = std::env::temp_dir().join(format!("cutcraft-looks-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (cube, words) = (folder.join("Plain.cube"), folder.join("words.cube"));
+        std::fs::write(&cube, "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n").unwrap();
+        std::fs::write(&words, "not a table").unwrap();
+        let mut app = CutCraft::open(None);
+        let context = egui::Context::default();
+        app.edit(Edit::Append { node: Node::new("Words", Content::Title { text: "Hello".into() }, Tick::from_seconds_f64(1.0)) });
+        app.node = app.sequence().map(|sequence| sequence.spine[0].id);
+        for (file, kept) in [(words, 0), (cube, 1)] {
+            app.choosers.set_override(Some(Box::new(move |_| Answer::Paths(vec![file.clone()]))));
+            app.choosers.ask(FileDialog::open(), Choice::Look);
+            frame(&mut app, &context, Vec::new());
+            frame(&mut app, &context, Vec::new());
+            assert_eq!(app.document.library().events[0].looks.len(), kept, "{}", app.status);
+        }
+        let look = app.document.library().events[0].looks[0].clone();
+        assert_eq!(look.name, "Plain", "named after its file when the table has no title");
+        assert_eq!(app.sequence().unwrap().spine[0].colour.look, Some(look.id));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// The loudness of the sequence is measured away from the window and said in the status line when it has come.

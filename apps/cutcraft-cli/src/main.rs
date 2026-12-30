@@ -63,6 +63,17 @@ enum Command {
         #[arg(long)]
         keywords: Option<String>,
     },
+    /// Keep a colour look in an event, read from a look-up table file (.cube, .3dl or .look), and print its number.
+    /// A node is put through it with the `setColour` edit's `look`.
+    AddLook {
+        library: PathBuf,
+        file: PathBuf,
+        /// The look's name: the table's title, or the file's name, when left out.
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        event: usize,
+    },
     /// Point media at another file: one found again after it was moved, or a better copy of the same thing.
     Relink {
         library: PathBuf,
@@ -339,6 +350,17 @@ fn sort(event: &mut Event, media: u64, rating: Option<&str>, keywords: Option<&s
     Ok(event.asset(id).map(sorted).unwrap_or_default())
 }
 
+/// Reads the look-up table file at `file` and keeps it in `event` as a colour look, and says its number.
+fn add_look(event: &mut Event, file: &Path, name: Option<&str>) -> Result<String, String> {
+    let bytes = std::fs::read(file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let file_name = file.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    let (title, size, data) = cutcraft_doc::looks::read(file_name, &bytes).map_err(|error| format!("{}: {error}", file.display()))?;
+    let stem = file.file_stem().and_then(|stem| stem.to_str()).unwrap_or("Look");
+    let name = name.map(str::to_string).or(Some(title).filter(|title| !title.trim().is_empty())).unwrap_or_else(|| stem.to_string());
+    let id = event.add_look(&name, size, data).ok_or_else(|| format!("{}: not a table CutCraft can keep", file.display()))?;
+    Ok(format!("look {id}: {name} ({size} steps)"))
+}
+
 /// Points media at `file`, and says what it is now.
 fn relink(event: &mut Event, media: u64, file: &Path) -> Result<String, String> {
     let (duration, video, audio) = facts(file)?;
@@ -365,6 +387,9 @@ fn info(library: &Library) {
             let picture = asset.video.map_or("no picture".to_string(), |video| format!("{}x{} at {}", video.width, video.height, video.rate.label()));
             let sound = asset.audio.map_or("no sound".to_string(), |audio| format!("{} channels", audio.channels));
             println!("  media {}: {} ({:.2} s, {picture}, {sound}; {})", asset.id.0, asset.name, asset.duration.seconds(), sorted(asset));
+        }
+        for look in &event.looks {
+            println!("  look {}: {} ({} steps)", look.id, look.name, look.size);
         }
         for (at, sequence) in event.sequences.iter().enumerate() {
             let format = sequence.format;
@@ -532,6 +557,12 @@ fn run(cli: Cli) -> Result<(), String> {
             let mut loaded = read(&library)?;
             let Some(into) = loaded.events.get_mut(event) else { return Err(format!("the library has no event {event}")) };
             println!("{}", sort(into, media, rating.as_deref(), keywords.as_deref())?);
+            write(&library, &loaded)
+        }
+        Command::AddLook { library, file, name, event } => {
+            let mut loaded = read(&library)?;
+            let Some(into) = loaded.events.get_mut(event) else { return Err(format!("the library has no event {event}")) };
+            println!("{}", add_look(into, &file, name.as_deref())?);
             write(&library, &loaded)
         }
         Command::Relink { library, media, file, event } => {
