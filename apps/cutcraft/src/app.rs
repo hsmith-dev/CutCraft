@@ -34,6 +34,9 @@ pub struct CutCraft {
     exchange: String,
     at: SequenceRef,
     asset: Option<AssetId>,
+    /// The part of each piece of media that goes into a sequence, where one has been marked: from and to, in the
+    /// media's own time.
+    marked: std::collections::HashMap<AssetId, (Tick, Tick)>,
     node: Option<NodeId>,
     playhead: Tick,
     /// Points per second.
@@ -155,6 +158,12 @@ struct Viewer {
     shown: Option<(Wanted, egui::TextureHandle, Vec<String>)>,
     /// The waveform of the frame on screen, while the scope is open.
     scope: Option<egui::TextureHandle>,
+}
+
+/// The part of media that goes into a sequence when none has been marked: a sequence whole, and of other media the
+/// first two seconds.
+fn unmarked(asset: &Asset, whole: Tick) -> (Tick, Tick) {
+    (Tick::ZERO, if asset.sequence.is_some() { whole } else { whole.min(Tick::from_seconds_f64(2.0)) })
 }
 
 /// A way of looking at the levels and colours of the frame at the playhead.
@@ -342,6 +351,7 @@ impl CutCraft {
             movie_kind: 0,
             exporting: None,
             viewer: Viewer::default(),
+            marked: Default::default(),
             scope: None,
             choosers: Dialogs::new(Wake::none()),
         }
@@ -439,16 +449,14 @@ impl CutCraft {
             self.status = "A sequence cannot be put inside itself.".into();
             return None;
         }
-        // A sequence goes in whole; of other media, the first two seconds.
-        let length = match asset.sequence.and_then(|index| event.sequences.get(index)) {
-            Some(sequence) => sequence.duration(),
-            None => asset.duration.min(Tick::from_seconds_f64(2.0)),
-        };
-        if length <= Tick::ZERO {
-            self.status = format!("{} is empty.", asset.name);
+        let whole = event.media_lengths().get(&asset.id).copied().unwrap_or(asset.duration);
+        let (from, to) = self.marked.get(&asset.id).copied().unwrap_or_else(|| unmarked(asset, whole));
+        let (from, to) = (from.clamp(Tick::ZERO, whole), to.clamp(Tick::ZERO, whole));
+        if to <= from {
+            self.status = format!("{} is empty, or the part marked of it is.", asset.name);
             return None;
         }
-        Some(Node::new(asset.name.clone(), Content::Media { asset: asset.id, source_in: Tick::ZERO }, length))
+        Some(Node::new(asset.name.clone(), Content::Media { asset: asset.id, source_in: from }, to - from))
     }
 
     fn add_media_at(&mut self, path: &str) {
@@ -732,6 +740,25 @@ impl CutCraft {
                         let length = lengths.get(&asset.id).copied().unwrap_or(asset.duration).seconds();
                         if ui.selectable_label(chosen, format!("{kind} {}  {length:.1} s", asset.name)).clicked() {
                             self.asset = Some(asset.id);
+                        }
+                        if chosen {
+                            // The part of the chosen media that Append, Insert and the rest put in the sequence.
+                            let whole = lengths.get(&asset.id).copied().unwrap_or(asset.duration);
+                            let (from, to) = self.marked.get(&asset.id).copied().unwrap_or_else(|| unmarked(asset, whole));
+                            let (mut start, mut end) = (from.seconds(), to.seconds());
+                            ui.horizontal(|ui| {
+                                ui.label("Use from");
+                                let first = ui.add(egui::DragValue::new(&mut start).range(0.0..=length).speed(0.05).suffix(" s"));
+                                ui.label("to");
+                                let last = ui.add(egui::DragValue::new(&mut end).range(0.0..=length).speed(0.05).suffix(" s"));
+                                if first.changed() || last.changed() {
+                                    let start = start.min(end);
+                                    self.marked.insert(asset.id, (Tick::from_seconds_f64(start), Tick::from_seconds_f64(end)));
+                                }
+                                if ui.small_button("All").on_hover_text("Use all of it").clicked() {
+                                    self.marked.insert(asset.id, (Tick::ZERO, whole));
+                                }
+                            });
                         }
                     }
                     if ui.small_button("New sequence").clicked() {
@@ -1790,6 +1817,39 @@ mod tests {
         app.playhead = second + second + second;
         click(&mut app, "Add keyframe");
         assert!(keyframes(&app).is_empty());
+    }
+
+    /// The part of the chosen media that was marked is what goes into the sequence, from where it was marked.
+    #[test]
+    fn the_part_marked_of_media_is_what_goes_into_the_sequence() {
+        let mut app = CutCraft::open(None);
+        let seconds = Tick::from_seconds_f64;
+        let id = app.document.change(|library| {
+            let id = library.take_asset_id();
+            library.events[0].assets.push(Asset {
+                id,
+                name: "Take".into(),
+                path: None,
+                duration: seconds(10.0),
+                video: None,
+                audio: Some(AudioInfo { sample_rate: 48_000, channels: 2 }),
+                keywords: Vec::new(),
+                rating: Default::default(),
+                sequence: None,
+            });
+            id
+        });
+        app.asset = Some(id);
+        let unmarked = app.node_of_selected_media().unwrap();
+        app.marked.insert(id, (seconds(3.0), seconds(7.0)));
+        let marked = app.node_of_selected_media().unwrap();
+        assert_eq!(marked.content, Content::Media { asset: id, source_in: seconds(3.0) });
+        assert!(marked.duration == seconds(4.0) && marked.duration > unmarked.duration);
+        // No more is used than the media has, and a part with nothing in it puts nothing in.
+        app.marked.insert(id, (seconds(8.0), seconds(30.0)));
+        assert_eq!(app.node_of_selected_media().unwrap().duration, seconds(2.0));
+        app.marked.insert(id, (seconds(5.0), seconds(5.0)));
+        assert!(app.node_of_selected_media().is_none() && !app.status.is_empty());
     }
 
     /// The waveform has light where the frame has levels: low down for a black frame, and high up too for letters.
