@@ -100,6 +100,8 @@ enum Choice {
     Relink,
     /// A look-up table file to keep in the event as a colour look.
     Look,
+    /// Where to write a proxy of the chosen media.
+    Proxy,
     /// A caption file to read as the sequence's captions.
     Captions,
     /// Where to write the sequence's captions.
@@ -176,11 +178,13 @@ struct Wanted {
     sequence: Sequence,
     time: Tick,
     wide: u32,
+    /// Whether media with a proxy shows that.
+    proxies: bool,
 }
 
 impl Wanted {
-    fn is(&self, sequence: &Sequence, time: Tick, wide: u32) -> bool {
-        self.time == time && self.wide == wide && self.sequence == *sequence
+    fn is(&self, sequence: &Sequence, time: Tick, wide: u32, proxies: bool) -> bool {
+        self.time == time && self.wide == wide && self.proxies == proxies && self.sequence == *sequence
     }
 }
 
@@ -201,6 +205,8 @@ struct Viewer {
     shown: Option<(Wanted, egui::TextureHandle, Vec<String>)>,
     /// The waveform of the frame on screen, while the scope is open.
     scope: Option<egui::TextureHandle>,
+    /// Whether media shows its own file even where it has a proxy.
+    originals: bool,
 }
 
 /// The part of media that goes into a sequence when none has been marked: a sequence whole, and of other media the
@@ -298,7 +304,8 @@ impl Viewer {
     /// Asks for the frame of `sequence` at `time`, unless it is the one asked for last. Frames asked for before it
     /// that have not been started are not made.
     fn want(&mut self, event: &Event, sequence: &Sequence, time: Tick, wide: u32, context: &egui::Context) {
-        if self.coming.as_ref().is_some_and(|coming| coming.is(sequence, time, wide)) {
+        let proxies = !self.originals;
+        if self.coming.as_ref().is_some_and(|coming| coming.is(sequence, time, wide, proxies)) {
             return;
         }
         let (asks, _) = self.maker.get_or_insert_with(|| {
@@ -323,7 +330,7 @@ impl Viewer {
                         ask = newer;
                     }
                     let (event, wanted, context) = ask;
-                    let frame = cache.frame(&event, &wanted.sequence, wanted.time, wanted.wide);
+                    let frame = cache.frame(&event, &wanted.sequence, wanted.time, wanted.wide, wanted.proxies);
                     if made.send((wanted, frame)).is_err() {
                         break;
                     }
@@ -332,7 +339,7 @@ impl Viewer {
             });
             (asks, frames)
         });
-        let wanted = Wanted { sequence: sequence.clone(), time, wide };
+        let wanted = Wanted { sequence: sequence.clone(), time, wide, proxies };
         if asks.send((event.clone(), wanted.clone(), context.clone())).is_ok() {
             self.coming = Some(wanted);
         }
@@ -351,6 +358,8 @@ impl Viewer {
 
 /// A movie being written on another thread.
 struct Exporting {
+    /// The media of an event the movie is to be the proxy of, when it is one.
+    proxy_of: Option<(usize, AssetId)>,
     path: String,
     /// Frames done and frames in all, then how it ended.
     news: std::sync::mpsc::Receiver<ExportNews>,
@@ -477,6 +486,7 @@ impl CutCraft {
                             Choice::Still => self.write_still(&ending_in(&path, &["png"], "png")),
                             Choice::Relink => self.relink(&path),
                             Choice::Look => self.add_look(&path),
+                            Choice::Proxy => self.make_proxy(ending_in(&path, &["mp4"], "mp4")),
                             Choice::Captions => self.read_captions(&path),
                             Choice::WriteCaptions => self.write_captions(&ending_in(&path, &cutcraft_doc::captions::endings(), "srt")),
                         }
@@ -564,6 +574,7 @@ impl CutCraft {
                 rating: Default::default(),
                 sequence: None,
                 angles: Vec::new(),
+                proxy: None,
             });
             Some(id)
         });
@@ -621,7 +632,7 @@ impl CutCraft {
             });
             let _ = send.send(ExportNews::Ended(ended));
         });
-        self.exporting = Some(Exporting { path, news, done: 0, of: 0 });
+        self.exporting = Some(Exporting { proxy_of: None, path, news, done: 0, of: 0 });
     }
 
     /// Starts measuring how loud the sequence is, heard whole, on a thread of its own.
@@ -674,6 +685,13 @@ impl CutCraft {
                 let notes: Vec<String> = done.notes.iter().map(|(note, frames)| format!("{note} ({frames} frames)")).collect();
                 let notes = if notes.is_empty() { String::new() } else { format!(" — {}", notes.join("; ")) };
                 self.status = format!("Wrote {}: {}{notes}", exporting.path, done.said());
+                if let Some((event, id)) = exporting.proxy_of {
+                    let path = exporting.path.clone();
+                    let set =
+                        self.document.change(|library| library.events.get_mut(event).is_some_and(|event| event.set_proxy(id, Some(path.clone()))));
+                    self.status =
+                        if set { format!("The preview now shows the proxy {path}") } else { "The media the proxy was for has gone.".into() };
+                }
                 self.exporting = None;
             }
             Some(Err(error)) => {
@@ -865,6 +883,26 @@ impl CutCraft {
         });
     }
 
+    /// Starts writing a smaller movie of the chosen media to `path`, for the preview to show in its place.
+    fn make_proxy(&mut self, path: String) {
+        let (Some(id), at) = (self.asset, self.at.event) else {
+            self.status = "Choose the media on the shelf first.".into();
+            return;
+        };
+        let Some(event) = self.document.library().events.get(at).cloned() else { return };
+        let (send, news) = std::sync::mpsc::channel();
+        let to = path.clone();
+        std::thread::spawn(move || {
+            let progress = send.clone();
+            // A proxy is 640 pixels wide at most: small enough to play easily, large enough to cut by.
+            let ended = cutcraft_render::make_proxy(&event, id, std::path::Path::new(&to), 640, |done, of| {
+                progress.send(ExportNews::Progress(done, of)).is_ok()
+            });
+            let _ = send.send(ExportNews::Ended(ended));
+        });
+        self.exporting = Some(Exporting { proxy_of: Some((at, id)), path, news, done: 0, of: 0 });
+    }
+
     /// Reads the look-up table file at `path`, keeps it in the event as a colour look, and puts the selected node
     /// through it.
     fn add_look(&mut self, path: &std::path::Path) {
@@ -1020,6 +1058,7 @@ impl CutCraft {
         let mut sorted: Option<Sorting> = None;
         let mut lined_up: Option<(usize, AssetId, usize, Tick)> = None;
         let mut grouped: Option<(usize, bool)> = None;
+        let mut forgotten: Option<(usize, AssetId)> = None;
         let mut hidden = 0;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (event_index, event) in library.events.iter().enumerate() {
@@ -1074,6 +1113,20 @@ impl CutCraft {
                             if find.clicked() {
                                 self.choosers.ask(FileDialog::open().title("Find the media's file").filter("Media", &MEDIA_FILES), Choice::Relink);
                             }
+                        }
+                        if chosen && of_a_file && asset.video.is_some() && asset.path.is_some() {
+                            ui.horizontal(|ui| {
+                                let make = ui.add_enabled(self.exporting.is_none(), egui::Button::new("Make proxy…").small());
+                                if make.on_hover_text("Write a smaller movie of this media for the preview to show in its place. What is written as a movie always comes from the media's own file").clicked() {
+                                    self.choosers.ask(FileDialog::save().title("Write a proxy").filter("MP4 movie", &["mp4"]), Choice::Proxy);
+                                }
+                                if asset.proxy.is_some() {
+                                    ui.label("has a proxy");
+                                    if ui.small_button("Forget it").on_hover_text("Show the media's own file again. The proxy's file is left where it is").clicked() {
+                                        forgotten = Some((event_index, asset.id));
+                                    }
+                                }
+                            });
                         }
                         if chosen {
                             ui.horizontal(|ui| {
@@ -1182,6 +1235,9 @@ impl CutCraft {
                     angle.offset = offset;
                 }
             });
+        }
+        if let Some((event, id)) = forgotten {
+            self.document.change(|library| library.events.get_mut(event).is_some_and(|event| event.set_proxy(id, None)));
         }
         if let Some((event, by_sound)) = grouped {
             self.group(event, by_sound);
@@ -1677,7 +1733,7 @@ impl CutCraft {
                 });
                 self.viewer.shown = Some((wanted, texture, frame.notes));
             }
-            if !self.viewer.shown.as_ref().is_some_and(|(shown, _, _)| shown.is(sequence, time, wide)) {
+            if !self.viewer.shown.as_ref().is_some_and(|(shown, _, _)| shown.is(sequence, time, wide, !self.viewer.originals)) {
                 self.viewer.want(event, sequence, time, wide, ui.ctx());
             }
         }
@@ -1890,6 +1946,7 @@ impl CutCraft {
         // A row of its own: a slider at the end of a full row of buttons would be pushed out of the window.
         ui.horizontal(|ui| {
             ui.add(egui::Slider::new(&mut self.zoom, 8.0..=400.0).logarithmic(true).text("Zoom"));
+            ui.checkbox(&mut self.viewer.originals, "Originals").on_hover_text("Show media's own files in the preview even where it has a proxy");
             ui.checkbox(&mut self.skimming, "Skim")
                 .on_hover_text("Show the frame under the pointer while it is over the sequence, without moving the playhead");
             ui.label(format!("Playhead {:.2} s", self.playhead.seconds()));
@@ -2360,6 +2417,7 @@ mod tests {
                     rating,
                     sequence: None,
                     angles: Vec::new(),
+                    proxy: None,
                 });
             }
         });
@@ -2395,6 +2453,7 @@ mod tests {
                     rating: Rating::Unrated,
                     sequence: None,
                     angles: Vec::new(),
+                    proxy: None,
                 });
             }
         });
@@ -2624,6 +2683,43 @@ mod tests {
         app.running = true;
         frame(&mut app, &context, Vec::new());
         assert_eq!(app.skim, None);
+    }
+
+    /// A proxy of a movie is written in the background, becomes the media's, and is what the preview then asks for
+    /// unless told to show originals; pointing the media at another file forgets it.
+    #[test]
+    fn a_proxy_is_made_for_media_and_forgotten_when_the_media_s_file_changes() {
+        let folder = std::env::temp_dir().join(format!("cutcraft-proxy-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut app = CutCraft::open(None);
+        let context = egui::Context::default();
+        app.add_media_at(&made::movie().display().to_string());
+        let media = |app: &CutCraft| app.document.library().events[0].assets[0].clone();
+        app.asset = Some(media(&app).id);
+        let chosen = folder.join("small");
+        app.choosers.set_override(Some(Box::new(move |_| Answer::Paths(vec![chosen.clone()]))));
+        app.choosers.ask(FileDialog::save(), Choice::Proxy);
+        let waited = std::time::Instant::now();
+        frame(&mut app, &context, Vec::new());
+        frame(&mut app, &context, Vec::new());
+        while app.exporting.is_some() {
+            assert!(waited.elapsed() < std::time::Duration::from_secs(120), "it never ended: {}", app.status);
+            frame(&mut app, &context, Vec::new());
+            std::thread::yield_now();
+        }
+        assert!(media(&app).proxy.is_some(), "{}", app.status);
+        let proxy = media(&app).proxy.unwrap();
+        assert!(proxy.ends_with("small.mp4"));
+        // It is a movie of the same length, and smaller.
+        let (own, small) = (cutcraft_media::probe(&made::movie()).unwrap(), cutcraft_media::probe(std::path::Path::new(&proxy)).unwrap());
+        let frame_long = Tick::from_seconds_f64(1.0 / 12.0);
+        assert!((own.duration - small.duration).0.abs() <= frame_long.0, "{} and {}", own.duration.seconds(), small.duration.seconds());
+        assert!(small.picture.unwrap().0 <= own.picture.unwrap().0);
+        assert!(written(&mut app, &context).iter().any(|(_, text)| text == "has a proxy"));
+        // Pointed at another file, the media has no proxy: it was a proxy of the file before.
+        app.relink(&made::movie());
+        assert_eq!(media(&app).proxy, None, "{}", app.status);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// A look-up table file chosen for a node is kept in the event as a colour look, and the node is put through it.
@@ -2933,7 +3029,7 @@ mod tests {
             std::thread::yield_now();
         }
         let (wanted, frame) = came.last().unwrap();
-        assert!(wanted.is(sequence, last, 320));
+        assert!(wanted.is(sequence, last, 320, true));
         assert_eq!(frame.width, 320);
         assert!(frame.rgba.iter().any(|value| *value > 0), "the title is in it");
         assert!(viewer.coming.is_none());
@@ -2981,6 +3077,7 @@ mod tests {
                 rating: Default::default(),
                 sequence: None,
                 angles: Vec::new(),
+                proxy: None,
             });
             id
         });

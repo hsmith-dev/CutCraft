@@ -124,6 +124,7 @@ impl Agent {
                     rating: Default::default(),
                     sequence: None,
                     angles: Vec::new(),
+                    proxy: None,
                 });
                 self.keep(args, &library)?;
                 text(format!("media {} ({:.2} s)", id.0, duration.seconds()))
@@ -139,6 +140,17 @@ impl Agent {
                 let (_, mut library) = self.library(args)?;
                 let file = self.path(args, "file", Access::Read)?;
                 let said = super::add_look(event_mut(&mut library, args)?, &file, args["name"].as_str())?;
+                self.keep(args, &library)?;
+                text(said)
+            }
+            "make_proxy" => {
+                let (_, mut library) = self.library(args)?;
+                let Some(media) = args["media"].as_u64() else { return Err("`media` must be the media's number".into()) };
+                let movie = self.path(args, "movie", Access::Write)?;
+                let wide = args["wide"].as_u64().unwrap_or(640).clamp(16, WIDEST) as u32;
+                let event = event_mut(&mut library, args)?;
+                self.media_allowed(event)?;
+                let said = super::proxy(event, media, &movie, wide)?;
                 self.keep(args, &library)?;
                 text(said)
             }
@@ -411,6 +423,23 @@ impl Tools for Agent {
                 Effect::Files,
             ),
             tool(
+                "make_proxy",
+                "Make proxy",
+                "Write a smaller movie of a piece of media for the window's preview to show in its place, and remember it as the media's \
+                 proxy. Frames and movies made here always come from the media's own file.",
+                object(
+                    json!({
+                        "library": library(),
+                        "media": {"type": "integer", "minimum": 0, "description": "The media's number, from `library_info`"},
+                        "movie": string("The proxy to write, ending in .mp4"),
+                        "wide": whole("The proxy's width in pixels at most, 640 when left out"),
+                        "event": place("event"),
+                    }),
+                    &["library", "media", "movie"],
+                ),
+                Effect::Files,
+            ),
+            tool(
                 "relink_media",
                 "Point media at another file",
                 "Point media at another file: one found again after it was moved, or a better copy of the same thing. Refused when the file \
@@ -632,6 +661,7 @@ mod tests {
             rating: Default::default(),
             sequence: None,
             angles: Vec::new(),
+            proxy: None,
         });
         super::super::write(Path::new(library), &named).unwrap();
         let (failed, text, _) = call("frame", json!({"library": library}));
@@ -663,6 +693,10 @@ mod tests {
         assert!(std::fs::read_to_string(&out).unwrap().contains("Hello"));
         assert!(call("write_timeline", json!({"library": library, "document": outside.join("words.vtt").to_str().unwrap()})).0);
         assert!(call("read_captions", json!({"library": library, "file": secret.to_str().unwrap()})).0);
+        // No proxy is written outside the roots, nor for media whose file is outside them.
+        assert!(call("make_proxy", json!({"library": library, "media": id.0, "movie": outside.join("small.mp4").to_str().unwrap()})).0);
+        assert!(call("make_proxy", json!({"library": library, "media": id.0, "movie": inside.join("small.mp4").to_str().unwrap()})).0);
+        assert!(!inside.join("small.mp4").exists());
         // Media is not pointed at a file outside the roots, nor at one that is not there.
         assert!(call("relink_media", json!({"library": library, "media": id.0, "file": secret.to_str().unwrap()})).0);
         assert!(call("relink_media", json!({"library": library, "media": id.0, "file": inside.join("gone.mp4").to_str().unwrap()})).0);

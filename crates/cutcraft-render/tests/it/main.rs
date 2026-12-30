@@ -44,6 +44,7 @@ fn a_frame_says_what_it_could_not_show() {
         rating: Default::default(),
         sequence: None,
         angles: Vec::new(),
+        proxy: None,
     });
     let mut cut = sequence(320, 180);
     let second = Tick::from_seconds_f64(1.0);
@@ -74,6 +75,7 @@ fn with_movie() -> (Event, Sequence) {
         rating: Default::default(),
         sequence: None,
         angles: Vec::new(),
+        proxy: None,
     });
     let mut cut = sequence(320, 180);
     let media: MediaLengths = [(AssetId(1), facts.duration)].into_iter().collect();
@@ -737,6 +739,7 @@ fn grouped_angles_show_and_sound_the_angle_a_node_is_set_to() {
         rating: Default::default(),
         sequence: None,
         angles: Vec::new(),
+        proxy: None,
     });
     let second = Tick::from_seconds_f64(1.0);
     let (movie, sound) = (AssetId(1), AssetId(2));
@@ -954,4 +957,38 @@ fn a_node_put_through_a_colour_look_shows_what_the_look_makes_of_its_colours() {
     // A look the event has not got is said, and the picture is as it was.
     let (lost, notes) = with(&event, &mut cut, Colour { look: Some(99), ..Colour::default() });
     assert!(lost == [red, green, blue] && notes.iter().any(|note| note.contains("colour look")), "{notes:?}");
+}
+
+#[test]
+fn a_renderer_shows_a_proxy_only_when_told_to_and_a_movie_is_never_written_from_one() {
+    // The media's proxy is a picture of another size: which of the two is drawn shows in the frame.
+    let (mut event, cut) = with_movie();
+    let folder = std::env::temp_dir().join(format!("cutcraft-render-proxy-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let small = folder.join("small.mp4");
+    let id = event.assets[0].id;
+    let done = cutcraft_render::make_proxy(&event, id, &small, 64, |_, _| true).unwrap();
+    assert!(done.width <= 64, "{}", done.said());
+    assert!(cutcraft_render::make_proxy(&event, id, &folder.join("small.wav"), 64, |_, _| true).is_err(), "a proxy is a movie");
+    assert!(event.set_proxy(id, Some(small.display().to_string())));
+    let at = Tick::from_seconds_f64(0.5);
+    let mut renderer = Renderer::new();
+    let own = renderer.frame(&event, &cut, at);
+    renderer.proxies = true;
+    let stood_in = renderer.frame(&event, &cut, at);
+    assert!(own.notes.is_empty() && stood_in.notes.is_empty(), "{:?} {:?}", own.notes, stood_in.notes);
+    // The same picture, less sharp: as much light on each side, but not the same pixels.
+    let (a, b) = (halves(&own), halves(&stood_in));
+    let near = |a: u64, b: u64| a.abs_diff(b) * 10 <= a.max(b);
+    assert!(near(a.0, b.0) && a.0 > a.1 && b.0 > b.1, "{a:?} and {b:?}");
+    assert!(own.rgba != stood_in.rgba, "it is the smaller movie that was drawn");
+    // With the proxy's file gone, the preview says so, and what is written still comes from the media's own file.
+    std::fs::remove_file(&small).unwrap();
+    let mut fresh = Renderer::new();
+    fresh.proxies = true;
+    assert!(!fresh.frame(&event, &cut, at).notes.is_empty());
+    let movie = folder.join("out.mp4");
+    let written = cutcraft_render::export(&event, &cut, &movie, |_, _| true).unwrap();
+    assert!(written.notes.is_empty(), "{:?}", written.notes);
+    let _ = std::fs::remove_dir_all(&folder);
 }

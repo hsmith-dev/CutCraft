@@ -66,6 +66,10 @@ pub struct Asset {
     /// another. Such media has no file, and is as long as the sequence is.
     #[serde(default)]
     pub sequence: Option<usize>,
+    /// A smaller movie of the same media, in the same time, that a preview can show in place of the file to play
+    /// more easily. Never what is written to a movie.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
 }
 
 /// One of the pieces of media grouped as angles of one moment.
@@ -1068,6 +1072,7 @@ impl Event {
             rating: Rating::default(),
             sequence: None,
             angles,
+            proxy: None,
         });
         Some(id)
     }
@@ -1090,6 +1095,16 @@ impl Event {
         if let Some(keywords) = keywords {
             asset.keywords = keywords;
         }
+        true
+    }
+
+    /// Says where the proxy of media `id` is, or with `None` that it has none. `false` if the event has no such
+    /// media, or it is a sequence or a group, which have no file to stand in for.
+    pub fn set_proxy(&mut self, id: AssetId, proxy: Option<String>) -> bool {
+        let Some(asset) = self.assets.iter_mut().find(|asset| asset.id == id && asset.sequence.is_none() && asset.angles.is_empty()) else {
+            return false;
+        };
+        asset.proxy = proxy;
         true
     }
 
@@ -1155,6 +1170,8 @@ impl Event {
             }
         }
         asset.path = Some(path);
+        // A proxy was made from the file the media was.
+        asset.proxy = None;
         asset.duration = duration;
         asset.video = video;
         asset.audio = audio;
@@ -1179,6 +1196,7 @@ impl Event {
             rating: Rating::default(),
             sequence: Some(index),
             angles: Vec::new(),
+            proxy: None,
         });
         Some(id)
     }

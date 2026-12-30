@@ -74,6 +74,20 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         event: usize,
     },
+    /// Write a smaller movie of a piece of media for the window's preview to show in its place, and remember it as
+    /// the media's proxy. What is written as a movie always comes from the media's own file.
+    Proxy {
+        library: PathBuf,
+        /// The media's number, as `info` prints it.
+        media: u64,
+        /// The proxy to write, an .mp4 movie.
+        movie: PathBuf,
+        /// The proxy's width in pixels, at most.
+        #[arg(long, default_value_t = 640)]
+        wide: u32,
+        #[arg(long, default_value_t = 0)]
+        event: usize,
+    },
     /// Point media at another file: one found again after it was moved, or a better copy of the same thing.
     Relink {
         library: PathBuf,
@@ -361,6 +375,17 @@ fn add_look(event: &mut Event, file: &Path, name: Option<&str>) -> Result<String
     Ok(format!("look {id}: {name} ({size} steps)"))
 }
 
+/// Writes a proxy of `media` to `movie`, remembers it as the media's, and says what was written.
+fn proxy(event: &mut Event, media: u64, movie: &Path, wide: u32) -> Result<String, String> {
+    let id = cutcraft_doc::AssetId(media);
+    let Some(path) = movie.to_str().map(str::to_string) else { return Err("the movie's path is not text".into()) };
+    let done = cutcraft_render::make_proxy(event, id, movie, wide, |_, _| true).map_err(|error| format!("{}: {error}", movie.display()))?;
+    if !event.set_proxy(id, Some(path)) {
+        return Err(format!("the event has no media {media} with a file of its own"));
+    }
+    Ok(format!("media {media} has the proxy {} ({})", movie.display(), done.said()))
+}
+
 /// Points media at `file`, and says what it is now.
 fn relink(event: &mut Event, media: u64, file: &Path) -> Result<String, String> {
     let (duration, video, audio) = facts(file)?;
@@ -386,7 +411,8 @@ fn info(library: &Library) {
         for asset in &event.assets {
             let picture = asset.video.map_or("no picture".to_string(), |video| format!("{}x{} at {}", video.width, video.height, video.rate.label()));
             let sound = asset.audio.map_or("no sound".to_string(), |audio| format!("{} channels", audio.channels));
-            println!("  media {}: {} ({:.2} s, {picture}, {sound}; {})", asset.id.0, asset.name, asset.duration.seconds(), sorted(asset));
+            let proxy = if asset.proxy.is_some() { "; has a proxy" } else { "" };
+            println!("  media {}: {} ({:.2} s, {picture}, {sound}; {}{proxy})", asset.id.0, asset.name, asset.duration.seconds(), sorted(asset));
         }
         for look in &event.looks {
             println!("  look {}: {} ({} steps)", look.id, look.name, look.size);
@@ -572,6 +598,12 @@ fn run(cli: Cli) -> Result<(), String> {
             println!("{}", add_look(into, &file, name.as_deref())?);
             write(&library, &loaded)
         }
+        Command::Proxy { library, media, movie, wide, event } => {
+            let mut loaded = read(&library)?;
+            let Some(into) = loaded.events.get_mut(event) else { return Err(format!("the library has no event {event}")) };
+            println!("{}", proxy(into, media, &movie, wide)?);
+            write(&library, &loaded)
+        }
         Command::Relink { library, media, file, event } => {
             let mut loaded = read(&library)?;
             let Some(into) = loaded.events.get_mut(event) else { return Err(format!("the library has no event {event}")) };
@@ -648,6 +680,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 rating: Default::default(),
                 sequence: None,
                 angles: Vec::new(),
+                proxy: None,
             });
             println!("media {}", id.0);
             write(&library, &loaded)

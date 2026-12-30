@@ -173,6 +173,7 @@ fn library() -> Library {
         rating: Default::default(),
         sequence: None,
         angles: Vec::new(),
+        proxy: None,
     });
     let mut sequence = three();
     sequence.apply(Edit::Lift { id: id(&sequence, "B") }, &media()).unwrap();

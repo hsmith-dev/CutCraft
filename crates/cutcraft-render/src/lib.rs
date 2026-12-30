@@ -48,6 +48,8 @@ pub struct Renderer {
     sounds: HashMap<String, Result<Sound, String>>,
     /// What draws and mixes the sequences used as media inside the one this draws.
     inner: Option<Box<Renderer>>,
+    /// Whether media that has a proxy shows that in place of its file: for a preview, never for what is written.
+    pub proxies: bool,
     /// The last caption drawn: its text, its letter size, and its picture with how many characters it lacks.
     caption: Option<(String, u32, Drawn)>,
 }
@@ -309,13 +311,16 @@ impl Renderer {
                             continue;
                         };
                         let at = (*source_in + node.media_at(time - span.start, one)).max(Tick::ZERO);
-                        let drawn = self.inner.get_or_insert_default().frame_inside(event, inside, at, width, depth + 1);
+                        let proxies = self.proxies;
+                        let inner = self.inner.get_or_insert_default();
+                        inner.proxies = proxies;
+                        let drawn = inner.frame_inside(event, inside, at, width, depth + 1);
                         frame.notes.extend(drawn.notes);
                         let drawn = Picture { width: drawn.width, height: drawn.height, rgba: drawn.rgba };
                         lay(&mut frame, &effects::apply(&drawn, &node.effects), Size::Fit, look);
                         continue;
                     }
-                    let Some(path) = &asset.path else {
+                    let Some(path) = asset.proxy.as_ref().filter(|_| self.proxies).or(asset.path.as_ref()) else {
                         frame.notes.push(format!("\"{}\" has no file", node.name));
                         continue;
                     };
@@ -600,6 +605,36 @@ fn has_sound(event: &Event, sequence: &Sequence) -> bool {
         Content::Media { asset, .. } => placed.node.enabled && !placed.node.held && event.asset(*asset).is_some_and(|asset| asset.audio.is_some()),
         _ => false,
     })
+}
+
+/// Writes a smaller movie of the media `id` of `event` to `path`, no wider than `wide`, for a preview to show in
+/// place of the media's file: all of the media, in its own time, with its sound.
+pub fn make_proxy(
+    event: &Event,
+    id: cutcraft_doc::AssetId,
+    path: &Path,
+    wide: u32,
+    progress: impl FnMut(u64, u64) -> bool,
+) -> Result<Exported, ExportError> {
+    let unsuited = |why: &str| ExportError::Encode(why.to_string());
+    let asset = event.asset(id).ok_or_else(|| unsuited("the event has no such media"))?;
+    let video = asset.video.ok_or_else(|| unsuited("the media has no picture to make smaller"))?;
+    let Some(own) = asset.path.as_deref().filter(|_| asset.sequence.is_none() && asset.angles.is_empty()) else {
+        return Err(unsuited("the media has no file of its own"));
+    };
+    if cutcraft_media::is_still(Path::new(own)) {
+        return Err(unsuited("a still picture needs no proxy"));
+    }
+    if written_as(path) != Some(Written::Movie) {
+        return Err(unsuited("a proxy is an .mp4 movie"));
+    }
+    // All of the media as the one node of a sequence of its own size and rate.
+    let format = cutcraft_doc::Format { width: video.width, height: video.height, rate: video.rate, ..cutcraft_doc::Format::default() };
+    let mut whole = Sequence::new(asset.name.clone(), format);
+    let node = cutcraft_doc::Node::new(asset.name.clone(), Content::Media { asset: id, source_in: Tick::ZERO }, asset.duration);
+    whole.apply(cutcraft_doc::Edit::Append { node }, &event.media_lengths()).map_err(|error| unsuited(&error.to_string()))?;
+    let delivery = Delivery { wide: Some(wide.clamp(16, video.width.max(16))), quality: Quality::Small, ..Delivery::default() };
+    export_as(event, &whole, path, delivery, progress)
 }
 
 /// How loud a sequence is, heard whole, as broadcasters measure it (ITU-R BS.1770).

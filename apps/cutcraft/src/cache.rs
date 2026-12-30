@@ -35,8 +35,10 @@ impl Cache {
     }
 
     /// The frame `sequence` shows at `time`, no wider than `wide`: found if it was made before, made if not.
-    pub fn frame(&mut self, event: &Event, sequence: &Sequence, time: Tick, wide: u32) -> Frame {
-        if self.of.as_ref().is_none_or(|(kept_event, kept)| kept != sequence || kept_event != event) {
+    pub fn frame(&mut self, event: &Event, sequence: &Sequence, time: Tick, wide: u32, proxies: bool) -> Frame {
+        let same = self.of.as_ref().is_some_and(|(kept_event, kept)| kept == sequence && kept_event == event);
+        if !same || self.renderer.proxies != proxies {
+            self.renderer.proxies = proxies;
             self.of = Some((event.clone(), sequence.clone()));
             self.frames.clear();
             self.order.clear();
@@ -106,14 +108,14 @@ mod tests {
         let (event, mut sequence) = words();
         let mut cache = Cache::new(64 << 20);
         let at = Tick::from_seconds_f64(0.5);
-        let first = cache.frame(&event, &sequence, at, 64);
+        let first = cache.frame(&event, &sequence, at, 64, false);
         assert_eq!(cache.made, 1);
-        assert!(cache.frame(&event, &sequence, at, 64).rgba == first.rgba && cache.made == 1, "found, not made again");
-        cache.frame(&event, &sequence, at, 32);
+        assert!(cache.frame(&event, &sequence, at, 64, false).rgba == first.rgba && cache.made == 1, "found, not made again");
+        cache.frame(&event, &sequence, at, 32, false);
         assert_eq!(cache.made, 2, "another width is another frame");
 
         // With nothing asked for, the frames that follow are made, and then are there when asked for.
-        cache.frame(&event, &sequence, at, 64);
+        cache.frame(&event, &sequence, at, 64, false);
         let mut ahead = 0;
         while cache.ahead() {
             ahead += 1;
@@ -123,14 +125,14 @@ mod tests {
         assert_eq!(ahead, 35, "the frames after the 13th of 48");
         let made = cache.made;
         let frame = sequence.format.rate.frame_duration();
-        cache.frame(&event, &sequence, at + frame, 64);
-        cache.frame(&event, &sequence, at + frame + frame, 64);
+        cache.frame(&event, &sequence, at + frame, 64, false);
+        cache.frame(&event, &sequence, at + frame + frame, 64, false);
         assert_eq!(cache.made, made, "the next frames were ready");
 
         // A change to the sequence forgets them: the frame is made again, and shows the change.
         let id = sequence.spine[0].id;
         sequence.apply(Edit::SetOpacity { id, opacity: 0.25 }, &MediaLengths::new()).unwrap();
-        let dim = cache.frame(&event, &sequence, at, 64);
+        let dim = cache.frame(&event, &sequence, at, 64, false);
         assert_eq!(cache.made, made + 1);
         let light = |frame: &Frame| frame.rgba.iter().map(|value| u64::from(*value)).sum::<u64>();
         assert!(light(&dim) < light(&first));
@@ -143,12 +145,12 @@ mod tests {
         let mut cache = Cache::new(64 * 36 * 4 * 3);
         let frame = sequence.format.rate.frame_duration();
         for step in 0..5 {
-            cache.frame(&event, &sequence, Tick(frame.0 * step), 64);
+            cache.frame(&event, &sequence, Tick(frame.0 * step), 64, false);
         }
         assert_eq!(cache.made, 5);
-        cache.frame(&event, &sequence, Tick(frame.0 * 4), 64);
+        cache.frame(&event, &sequence, Tick(frame.0 * 4), 64, false);
         assert_eq!(cache.made, 5, "the newest is kept");
-        cache.frame(&event, &sequence, Tick::ZERO, 64);
+        cache.frame(&event, &sequence, Tick::ZERO, 64, false);
         assert_eq!(cache.made, 6, "the oldest went");
         // With so little room nothing is made ahead: it would push out what was asked for.
         assert!(!cache.ahead());

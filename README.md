@@ -41,6 +41,7 @@ cutcraft-cli add-event film.cutcraft "Day 1"
 cutcraft-cli add-media film.cutcraft /media/take1.mov
 cutcraft-cli sort film.cutcraft 1 --rating favourite --keywords "night, harbour"
 cutcraft-cli relink film.cutcraft 1 /new/place/clip.mp4   # the media's file moved
+cutcraft-cli proxy film.cutcraft 1 proxies/clip.mp4       # a smaller movie for the preview to show
 cutcraft-cli import film.cutcraft cut.edl               # or .otio, .fcpxml, .xml
 cutcraft-cli group film.cutcraft "Scene 4" 1 2 --offsets 0,1.5   # two cameras' media as angles
 cutcraft-cli group film.cutcraft "Scene 5" 3 4 --by-sound        # lined up by what their sound has in common

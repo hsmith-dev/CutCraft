@@ -481,6 +481,7 @@ fn read_decision_list(text: &str, name: &str, library: &mut Library, report: &mu
                 rating: Default::default(),
                 sequence: None,
                 angles: Vec::new(),
+                proxy: None,
             });
             id
         });
@@ -643,6 +644,7 @@ pub fn from_tracks(imported: &Imported, name: &str, library: &mut Library, repor
             rating: Default::default(),
             sequence: None,
             angles: Vec::new(),
+            proxy: None,
         });
     }
     let unbounded = MediaLengths::new();
