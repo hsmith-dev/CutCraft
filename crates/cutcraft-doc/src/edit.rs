@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use craft_time::Tick;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AssetId, Attached, Colour, Content, Crop, Marker, Node, NodeId, Place, Placement, Sequence};
+use crate::model::{AssetId, Attached, Colour, Content, Crop, Marker, Node, NodeId, Place, Placement, SPEEDS, Sequence};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,6 +92,11 @@ pub enum Edit {
     SetOpacity {
         id: NodeId,
         opacity: f64,
+    },
+    /// Play the node's media faster or slower. The node plays the same media, so its length changes.
+    SetSpeed {
+        id: NodeId,
+        speed: f64,
     },
     SetRole {
         id: NodeId,
@@ -240,8 +245,9 @@ impl Sequence {
         right.id = right_id;
         right.duration = left.duration - into;
         left.duration = into;
+        let played = left.source_of(into);
         if let Content::Media { source_in, .. } = &mut right.content {
-            *source_in += into;
+            *source_in += played;
         }
         let (stay, go): (Vec<Attached>, Vec<Attached>) = std::mem::take(&mut left.attached).into_iter().partition(|attached| attached.offset < into);
         left.attached = stay;
@@ -260,10 +266,16 @@ impl Sequence {
         }
     }
 
+    /// How much media a node has before what it plays and after it, in the media's own time.
     fn media_room(node: &Node, media: &MediaLengths) -> Option<(Tick, Tick)> {
         let Content::Media { asset, source_in } = &node.content else { return None };
         let length = media.get(asset).copied()?;
-        Some((*source_in, (length - *source_in - node.duration).max(Tick::ZERO)))
+        Some((*source_in, (length - *source_in - node.source_of(node.duration)).max(Tick::ZERO)))
+    }
+
+    /// How long `node` takes to play `source` of its media, in whole frames.
+    fn frames_of(&self, node: &Node, source: Tick) -> Tick {
+        self.format.rate.snap(node.played_of(source))
     }
 
     fn apply_in_place(&mut self, edit: Edit, media: &MediaLengths) -> Result<(), EditError> {
@@ -354,8 +366,9 @@ impl Sequence {
                         right.node.id = right_id;
                         right.node.duration = left.node.duration - into;
                         right.offset = left.offset + into;
+                        let played = left.node.source_of(into);
                         if let Content::Media { source_in, .. } = &mut right.node.content {
-                            *source_in += into;
+                            *source_in += played;
                         }
                         left.node.duration = into;
                         self.spine[parent].attached.push(right);
@@ -381,14 +394,14 @@ impl Sequence {
                 let delta = match edge {
                     Edge::Start => {
                         let earliest = match (&node.content, room) {
-                            (Content::Media { source_in, .. }, None) => -*source_in,
-                            (_, Some((head, _))) => -head,
+                            (Content::Media { source_in, .. }, None) => -self.frames_of(node, *source_in),
+                            (_, Some((head, _))) => -self.frames_of(node, head),
                             _ => Tick(i64::MIN / 4),
                         };
-                        delta.clamp(earliest, node.duration - frame)
+                        delta.clamp(earliest.min(Tick::ZERO), node.duration - frame)
                     }
                     Edge::End => {
-                        let latest = room.map_or(Tick(i64::MAX / 4), |(_, tail)| tail);
+                        let latest = room.map_or(Tick(i64::MAX / 4), |(_, tail)| self.frames_of(node, tail));
                         delta.clamp(frame - node.duration, latest)
                     }
                 };
@@ -400,8 +413,9 @@ impl Sequence {
                     (Place::Spine { index }, Edge::Start) => {
                         let node = &mut self.spine[index];
                         node.duration -= delta;
+                        let played = node.source_of(delta);
                         if let Content::Media { source_in, .. } = &mut node.content {
-                            *source_in += delta;
+                            *source_in = (*source_in + played).max(Tick::ZERO);
                         }
                         for attached in &mut node.attached {
                             attached.offset = (attached.offset - delta).max(Tick::ZERO);
@@ -421,8 +435,9 @@ impl Sequence {
                         }
                         attached.offset += delta;
                         attached.node.duration -= delta;
+                        let played = attached.node.source_of(delta);
                         if let Content::Media { source_in, .. } = &mut attached.node.content {
-                            *source_in += delta;
+                            *source_in = (*source_in + played).max(Tick::ZERO);
                         }
                     }
                     (Place::Attached { parent, index }, Edge::End) => self.spine[parent].attached[index].node.duration += delta,
@@ -439,11 +454,11 @@ impl Sequence {
                 let mut low = frame - left.duration;
                 let mut high = right.duration - frame;
                 if let Some((_, tail)) = Self::media_room(left, media) {
-                    high = high.min(tail);
+                    high = high.min(self.frames_of(left, tail));
                 }
                 match (&right.content, Self::media_room(right, media)) {
-                    (_, Some((head, _))) => low = low.max(-head),
-                    (Content::Media { source_in, .. }, None) => low = low.max(-*source_in),
+                    (_, Some((head, _))) => low = low.max(-self.frames_of(right, head)),
+                    (Content::Media { source_in, .. }, None) => low = low.max(-self.frames_of(right, *source_in)),
                     _ => {}
                 }
                 if low > high {
@@ -456,8 +471,9 @@ impl Sequence {
                 self.spine[index].duration += delta;
                 let right = &mut self.spine[index + 1];
                 right.duration -= delta;
+                let played = right.source_of(delta);
                 if let Content::Media { source_in, .. } = &mut right.content {
-                    *source_in += delta;
+                    *source_in = (*source_in + played).max(Tick::ZERO);
                 }
                 for attached in &mut right.attached {
                     attached.offset = (attached.offset - delta).max(Tick::ZERO);
@@ -552,14 +568,43 @@ impl Sequence {
                 }
                 // The node going out plays on past the cut, and the one coming in starts before it.
                 if let Content::Media { asset, source_in } = &before.content
-                    && media.get(asset).is_some_and(|length| *source_in + before.duration + half > *length)
+                    && media.get(asset).is_some_and(|length| *source_in + before.source_of(before.duration + half) > *length)
                 {
                     return Err(EditError::NoSpare);
                 }
-                if matches!(&node.content, Content::Media { source_in, .. } if *source_in < half) {
+                if matches!(&node.content, Content::Media { source_in, .. } if *source_in < node.source_of(half)) {
                     return Err(EditError::NoSpare);
                 }
                 self.spine[index].dissolve = half + half;
+            }
+            Edit::SetSpeed { id, speed } => {
+                if !speed.is_finite() || !SPEEDS.contains(&speed) {
+                    return Err(EditError::BadValue);
+                }
+                let frame = self.frame();
+                let node = self.node(id).ok_or(EditError::NoSuchNode(id))?;
+                if !matches!(node.content, Content::Media { .. }) {
+                    return Err(EditError::NotMedia);
+                }
+                if node.speed == speed {
+                    return Err(EditError::NothingToDo);
+                }
+                // The node plays the same media as before, in more time or in less.
+                let source = node.source_of(node.duration);
+                let duration = self.on_grid(Tick((source.0 as f64 / speed).round() as i64)).max(frame);
+                let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;
+                node.speed = speed;
+                node.duration = duration;
+                node.fade_in = node.fade_in.min(duration);
+                node.fade_out = node.fade_out.min(duration - node.fade_in);
+                node.markers.retain(|marker| marker.offset < duration);
+                // A dissolve longer than the node it is on, or than the node before it, cannot stay.
+                for index in 1..self.spine.len() {
+                    let half = Tick(self.spine[index].dissolve.0 / 2);
+                    if half > self.spine[index].duration || half > self.spine[index - 1].duration {
+                        self.spine[index].dissolve = Tick::ZERO;
+                    }
+                }
             }
             Edit::SetRole { id, role } => self.node_mut(id).ok_or(EditError::NoSuchNode(id))?.role = role,
             Edit::Rename { id, name } => self.node_mut(id).ok_or(EditError::NoSuchNode(id))?.name = name,

@@ -272,3 +272,24 @@ fn colour_settings_change_light_tone_and_colour() {
     let flat = light(&with(Colour { contrast: 0.0, ..Colour::default() }).rgba);
     assert!(flat > 0 && flat < light(&darker.rgba));
 }
+
+#[test]
+fn a_faster_node_shows_later_media_sooner() {
+    // The movie's letters are on the left for its first second and on the right after it.
+    let (event, mut cut) = with_movie();
+    let id = cut.spine[0].id;
+    let media: MediaLengths = [(AssetId(1), event.assets[0].duration)].into_iter().collect();
+    // The node plays the whole movie.
+    cut.apply(Edit::Trim { id, edge: cutcraft_doc::Edge::End, delta: Tick::from_seconds_f64(60.0) }, &media).unwrap();
+    let whole = cut.duration();
+    let at = Tick::from_seconds_f64(0.75);
+    let mut renderer = Renderer::new();
+    let (left, right) = halves(&renderer.frame(&event, &cut, at));
+    assert!(left > right, "at its own speed the first second is still playing: {left}, {right}");
+    cut.apply(Edit::SetSpeed { id, speed: 2.0 }, &media).unwrap();
+    assert!(cut.duration() < whole);
+    let fast = renderer.frame(&event, &cut, at);
+    assert!(fast.notes.is_empty(), "{:?}", fast.notes);
+    let (left, right) = halves(&fast);
+    assert!(right > left, "twice as fast, the second second has come: {left}, {right}");
+}

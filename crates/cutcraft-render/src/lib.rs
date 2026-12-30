@@ -253,7 +253,9 @@ impl Renderer {
                         self.movies.entry((path.clone(), node.id)).or_insert_with(|| Movie::open(Path::new(path)).map_err(|error| error.to_string()));
                     let picture = match movie {
                         // During a dissolve a node plays before its start or after its end.
-                        Ok(movie) => movie.picture_at((*source_in + (time - span.start)).max(Tick::ZERO)).map_err(|error| error.to_string()),
+                        Ok(movie) => {
+                            movie.picture_at((*source_in + node.source_of(time - span.start)).max(Tick::ZERO)).map_err(|error| error.to_string())
+                        }
                         Err(error) => Err(error.clone()),
                     };
                     match picture {
@@ -308,7 +310,8 @@ impl Renderer {
                     continue;
                 }
                 // Where this moment is in the file, between two of its samples.
-                let position = ((source_in.seconds() + (time - node_start)) * step).max(0.0);
+                // A node at another speed plays its sound higher or lower with it.
+                let position = ((source_in.seconds() + (time - node_start) * node.speed) * step).max(0.0);
                 let level = span.levels_at(time).map_or(0.0, |(_, sound)| sound) as f32;
                 let index = position.floor() as usize;
                 let part = (position - position.floor()) as f32;

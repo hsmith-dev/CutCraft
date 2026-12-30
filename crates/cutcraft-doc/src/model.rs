@@ -195,6 +195,9 @@ pub struct Node {
     pub crop: Crop,
     #[serde(default)]
     pub colour: Colour,
+    /// How fast the node's media plays: 2 plays it in half the time. Media only.
+    #[serde(default = "usual_speed")]
+    pub speed: f64,
     /// How long the node takes to come up from nothing at its start, picture and sound.
     #[serde(default)]
     pub fade_in: Tick,
@@ -212,7 +215,24 @@ pub struct Node {
     pub attached: Vec<Attached>,
 }
 
+fn usual_speed() -> f64 {
+    1.0
+}
+
+/// The slowest and the fastest a node's media plays.
+pub const SPEEDS: std::ops::RangeInclusive<f64> = 0.05..=20.0;
+
 impl Node {
+    /// How much of its media the node plays in `played` of the sequence's time.
+    pub fn source_of(&self, played: Tick) -> Tick {
+        if self.speed == 1.0 { played } else { Tick((played.0 as f64 * self.speed).round() as i64) }
+    }
+
+    /// How long the node takes to play `source` of its media.
+    pub fn played_of(&self, source: Tick) -> Tick {
+        if self.speed == 1.0 { source } else { Tick((source.0 as f64 / self.speed).floor() as i64) }
+    }
+
     /// A node with the usual settings. Its id is 0 until the sequence takes it.
     pub fn new(name: impl Into<String>, content: Content, duration: Tick) -> Node {
         Node {
@@ -227,6 +247,7 @@ impl Node {
             placement: Placement::default(),
             crop: Crop::default(),
             colour: Colour::default(),
+            speed: 1.0,
             fade_in: Tick::ZERO,
             fade_out: Tick::ZERO,
             dissolve: Tick::ZERO,

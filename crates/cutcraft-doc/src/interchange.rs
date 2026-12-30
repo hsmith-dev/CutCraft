@@ -114,7 +114,7 @@ fn track_item(project: &mut Project, item: ItemId, kind: TrackKind, node: &Node,
         start,
         duration: node.duration,
         source_in,
-        speed: 1.0,
+        speed: node.speed,
         reverse: false,
         enabled: node.enabled,
         link,
@@ -326,6 +326,14 @@ fn node_of(project: &Project, clip: &TrackItem, assets: &BTreeMap<ItemId, AssetI
     // These come from a file anyone could have written: what is out of range is left at its usual setting.
     node.placement = extra.placement.filter(Placement::is_valid).unwrap_or_default();
     node.crop = extra.crop.filter(Crop::is_valid).unwrap_or_default();
+    if matches!(node.content, Content::Media { .. }) && clip.speed.is_finite() && crate::SPEEDS.contains(&clip.speed) {
+        node.speed = clip.speed;
+    } else if clip.speed != 1.0 {
+        report.warn(format!("\"{}\" plays at a speed CutCraft does not have, and plays at its own speed instead", node.name));
+    }
+    if clip.reverse {
+        report.warn(format!("\"{}\" plays backwards, which CutCraft does not do yet: it plays forwards", node.name));
+    }
     node.colour = extra.colour.filter(Colour::is_valid).unwrap_or_default();
     if extra.fade_in >= Tick::ZERO && extra.fade_out >= Tick::ZERO && extra.fade_in.saturating_add(extra.fade_out) <= node.duration {
         (node.fade_in, node.fade_out) = (extra.fade_in, extra.fade_out);

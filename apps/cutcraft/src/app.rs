@@ -608,6 +608,18 @@ impl CutCraft {
         if ui.text_edit_singleline(&mut role).changed() {
             self.edit(Edit::SetRole { id, role });
         }
+        if matches!(node.content, Content::Media { .. }) {
+            ui.separator();
+            let mut speed = node.speed;
+            let slider = egui::Slider::new(&mut speed, 0.25..=4.0).logarithmic(true).text("Speed");
+            if ui
+                .add(slider)
+                .on_hover_text("Plays the same media faster or slower, so the node gets shorter or longer. Sound goes higher or lower with it.")
+                .changed()
+            {
+                self.edit(Edit::SetSpeed { id, speed });
+            }
+        }
         ui.separator();
         ui.label("Colour");
         let mut colour = node.colour;

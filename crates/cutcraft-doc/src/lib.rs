@@ -10,5 +10,5 @@ pub use edit::{Edge, Edit, EditError, MediaLengths};
 pub use history::Document;
 pub use model::{
     Asset, AssetId, Attached, AudioInfo, Colour, Content, Crop, Event, Format, LIBRARY_VERSION, Library, LibraryError, Marker, Node, NodeId, Place,
-    Placed, Placement, Rating, Sequence, SequenceRef, Span, VideoInfo,
+    Placed, Placement, Rating, SPEEDS, Sequence, SequenceRef, Span, VideoInfo,
 };

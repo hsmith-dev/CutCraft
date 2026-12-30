@@ -303,7 +303,7 @@ fn picture_settings_outside_their_range_are_refused() {
     // A library written before these settings existed reads with none of them set.
     let mut old = serde_json::to_value(&before).unwrap();
     for node in old["spine"].as_array_mut().unwrap() {
-        for key in ["placement", "crop", "colour", "fadeIn", "fadeOut", "dissolve"] {
+        for key in ["placement", "crop", "colour", "speed", "fadeIn", "fadeOut", "dissolve"] {
             node.as_object_mut().unwrap().remove(key);
         }
     }
@@ -320,11 +320,17 @@ fn documents_keep_how_a_node_is_placed_faded_and_dissolved() {
     node.crop = cutcraft_doc::Crop { left: 0.125, ..Default::default() };
     node.colour = cutcraft_doc::Colour { exposure: 0.5, contrast: 1.25, saturation: 0.75, warmth: -0.25 };
     (node.fade_in, node.fade_out, node.dissolve) = (frames(2), frames(4), frames(2));
+    node.speed = 2.0;
     let (name, wrote) = (node.name.clone(), node.clone());
     // FCPXML has nowhere to keep them, and says so.
     let mut report = Report::default();
-    interchange::write(event, &event.sequences[0], Doc::Fcpxml, &mut report).unwrap();
+    let text = interchange::write(event, &event.sequences[0], Doc::Fcpxml, &mut report).unwrap();
     assert!(report.warnings().any(|entry| entry.message.contains(&name)), "{report:?}");
+    // It does keep the speed, which it has a place for.
+    let read = interchange::read(&text, Doc::Fcpxml, "Read", &mut Library::new("Read"), &mut report).unwrap();
+    let placed = read.sequences[0].placed();
+    let got = placed.iter().find(|placed| placed.node.name == name).unwrap().node;
+    assert_eq!((got.speed, got.duration), (wrote.speed, wrote.duration));
     {
         let document = Doc::Otio;
         let mut report = Report::default();
@@ -334,6 +340,7 @@ fn documents_keep_how_a_node_is_placed_faded_and_dissolved() {
         let got = placed.iter().find(|placed| placed.node.name == name).unwrap().node;
         assert_eq!((got.placement, got.crop, got.colour), (wrote.placement, wrote.crop, wrote.colour), "{document:?}");
         assert_eq!((got.fade_in, got.fade_out, got.dissolve), (wrote.fade_in, wrote.fade_out, wrote.dissolve), "{document:?}");
+        assert_eq!((got.speed, got.duration), (wrote.speed, wrote.duration), "{document:?}");
         // A document that asks for what no edit would allow is read without it.
         let bad = text.replace("0.125", "7.5");
         assert_ne!(bad, text);
@@ -341,4 +348,38 @@ fn documents_keep_how_a_node_is_placed_faded_and_dissolved() {
         let placed = read.sequences[0].placed();
         assert_eq!(placed.iter().find(|placed| placed.node.name == name).unwrap().node.crop, cutcraft_doc::Crop::default(), "{document:?}");
     }
+}
+
+#[test]
+fn a_faster_node_plays_the_same_media_in_less_time() {
+    let mut sequence = three();
+    let (b, c) = (id(&sequence, "B"), id(&sequence, "C"));
+    let before = sequence.clone();
+    assert_eq!(sequence.apply(Edit::SetSpeed { id: b, speed: 0.0 }, &media()), Err(EditError::BadValue));
+    assert_eq!(sequence.apply(Edit::SetSpeed { id: b, speed: 1.0 }, &media()), Err(EditError::NothingToDo));
+    assert_eq!(sequence, before);
+    sequence.apply(Edit::SetSpeed { id: b, speed: 2.0 }, &media()).unwrap();
+    assert_eq!(sequence.node(b).unwrap().duration, frames(24));
+    assert_eq!(sequence.start_of_node(c).unwrap(), frames(72), "what follows moves up");
+    // A cut in the middle of the node is in the middle of its media.
+    sequence.apply(Edit::Cut { at: frames(60), all: false }, &media()).unwrap();
+    let second = &sequence.spine[2];
+    assert_eq!(second.content, Content::Media { asset: A, source_in: frames(124) });
+    assert_eq!((second.duration, second.speed), (frames(12), 2.0));
+    // Its end stops at the end of the media, which comes twice as soon.
+    let second = second.id;
+    sequence.apply(Edit::Trim { id: second, edge: Edge::End, delta: frames(5000) }, &media()).unwrap();
+    assert_eq!(sequence.node(second).unwrap().duration, frames((1000 - 124) / 2));
+    // Slower, a node is longer; and its start has less room to move earlier than its media has frames.
+    let a = id(&sequence, "A");
+    sequence.apply(Edit::Slip { id: a, delta: frames(10) }, &media()).unwrap();
+    sequence.apply(Edit::SetSpeed { id: a, speed: 0.5 }, &media()).unwrap();
+    assert_eq!(sequence.node(a).unwrap().duration, frames(96));
+    sequence.apply(Edit::Trim { id: a, edge: Edge::Start, delta: frames(-5000) }, &media()).unwrap();
+    let node = sequence.node(a).unwrap();
+    assert_eq!((node.duration, &node.content), (frames(116), &Content::Media { asset: A, source_in: Tick::ZERO }));
+    // Only media has a speed.
+    let mut titles = Sequence::new("Titles", Format::default());
+    titles.apply(Edit::Append { node: Node::new("Words", Content::Title { text: "Hi".into() }, frames(24)) }, &media()).unwrap();
+    assert_eq!(titles.apply(Edit::SetSpeed { id: titles.spine[0].id, speed: 2.0 }, &media()), Err(EditError::NotMedia));
 }

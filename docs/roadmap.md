@@ -30,7 +30,8 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Picture | Exposure, contrast, saturation and warmth of a node | Done, on 8-bit pictures taken as sRGB; FCPXML does not keep them |
 | Picture | Colour wheels and curves, scopes, looks, colour management | Not started (`craft-scopes`, `craft-cms`) |
 | Picture | Titles | Plain white text drawn in frames and exports, centred lines, placed and sized like any picture. One built-in font (Ubuntu Light), no shaping, so joining and right-to-left scripts do not set correctly; characters the font lacks are left out and reported. No styles. Not carried by FCPXML, with a note |
-| Picture | Speed changes, freeze frames | Not started; dropped on import, with a note |
+| Picture | A node's media played faster or slower, at one speed | Done, from a twentieth to twenty times; frames are repeated or skipped, not blended, and sound goes higher or lower with the speed |
+| Picture | Speed that changes within a node, playing backwards, freeze frames | Not started; a backwards clip is read as forwards, with a note |
 | Sound | The sound of MP4, QuickTime, WAV, AIFF and MP3 media mixed to two channels at the sequence's rate, with gain per node | Built for export (`cutcraft-render`); a file's sound is decoded whole into memory, two hours at most |
 | Sound | Roles for sorting and exporting stems | Free-text label only |
 | Sound | Levels that change over time, effects, meters | Not started (fades and dissolves are built, above) |
