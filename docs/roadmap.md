@@ -14,7 +14,7 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Sequence | Trackless spine that ripples; gaps as nodes; nodes attached in lanes above and below | Built |
 | Sequence | Append, insert, overwrite, attach | Built |
 | Sequence | Delete (ripple), lift (leave a gap), cut at the playhead | Built |
-| Sequence | Trim either edge, roll a cut, slip media, reorder the spine, move attached nodes | Built. In the window: drag an edge to trim, drag a spine node onto another to reorder, drag an attached node to move it or change its lane; each drag is one step to undo. Roll and slip have no drag yet (slip has buttons). The node does not follow the pointer while dragged: a line shows where it will go |
+| Sequence | Trim either edge, roll a cut, slip media, reorder the spine, move attached nodes | Built. In the window: drag an edge to trim, drag a spine node onto another to reorder, drag an attached node to move it or change its lane; each drag is one step to undo. With Alt held, dragging an edge rolls the cut there and dragging a node slips its media. The node does not follow the pointer while dragged: a line shows where it will go |
 | Sequence | Slide edits, three-point edits from marked ranges | Not started |
 | Sequence | Unlimited undo and redo | Built (200 steps) |
 | Sequence | Markers on nodes | Done: added at the playhead (M), shown in the timeline, listed and removed in the inspector. Not yet renamed in the window |

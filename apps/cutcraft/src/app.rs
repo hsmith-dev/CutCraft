@@ -96,6 +96,8 @@ struct Drag {
     grip: Grip,
     /// Where in the sequence the pointer took hold.
     from: Tick,
+    /// Alt was held as the drag began: an edge rolls the cut it is at, and the rest slips the media inside the node.
+    other: bool,
 }
 
 /// The part of a node the pointer took hold of.
@@ -1172,7 +1174,8 @@ impl CutCraft {
             }
             let (origin, latest) = ui.input(|input| (input.pointer.press_origin(), input.pointer.latest_pos()));
             if response.drag_started() {
-                self.drag = origin.and_then(|origin| hit_at(origin).map(|(id, grip)| Drag { id, grip, from: time_at(origin.x) }));
+                let other = ui.input(|input| input.modifiers.alt);
+                self.drag = origin.and_then(|origin| hit_at(origin).map(|(id, grip)| Drag { id, grip, from: time_at(origin.x), other }));
                 if let Some(drag) = self.drag {
                     self.node = Some(drag.id);
                 }
@@ -1192,10 +1195,12 @@ impl CutCraft {
                         Stroke::new(2.0, visuals.selection.stroke.color),
                     );
                     let moved = (time_at(pointer.x) - drag.from).seconds();
-                    self.status = match drag.grip {
-                        Grip::Start => format!("Start {moved:+.2} s"),
-                        Grip::End => format!("End {moved:+.2} s"),
-                        Grip::Body => format!("Move {moved:+.2} s"),
+                    self.status = match (drag.grip, drag.other) {
+                        (Grip::Start, false) => format!("Start {moved:+.2} s"),
+                        (Grip::End, false) => format!("End {moved:+.2} s"),
+                        (Grip::Body, false) => format!("Move {moved:+.2} s"),
+                        (Grip::Body, true) => format!("Slip {moved:+.2} s"),
+                        (_, true) => format!("Roll the cut {moved:+.2} s"),
                     };
                 }
                 _ => {}
@@ -1205,7 +1210,17 @@ impl CutCraft {
                 && let Some(latest) = latest
             {
                 let delta = time_at(latest.x) - drag.from;
+                // The spine node before the one taken hold of: its end is the cut a rolled start edge is at.
+                let before = match sequence.place_of(drag.id) {
+                    Some(cutcraft_doc::Place::Spine { index }) => index.checked_sub(1).and_then(|before| sequence.spine.get(before)),
+                    _ => None,
+                };
+                let moved = delta != Tick::ZERO;
                 let edit = match (drag.grip, sequence.place_of(drag.id)) {
+                    (Grip::End, _) if drag.other => moved.then_some(Edit::Roll { id: drag.id, delta }),
+                    (Grip::Start, _) if drag.other => before.filter(|_| moved).map(|before| Edit::Roll { id: before.id, delta }),
+                    // Dragged later, the node shows what comes earlier in its media, as if the media moved with the pointer.
+                    (Grip::Body, _) if drag.other => moved.then_some(Edit::Slip { id: drag.id, delta: Tick(-delta.0) }),
                     (Grip::Start, _) => (delta != Tick::ZERO).then_some(Edit::Trim { id: drag.id, edge: Edge::Start, delta }),
                     (Grip::End, _) => (delta != Tick::ZERO).then_some(Edit::Trim { id: drag.id, edge: Edge::End, delta }),
                     (Grip::Body, Some(cutcraft_doc::Place::Spine { index })) => {
@@ -1466,6 +1481,14 @@ mod tests {
         assert_eq!(spine(&app), [("First".to_string(), 2.0), ("Second".to_string(), 1.0)], "{}", app.status);
         app.document.undo();
         assert_eq!(spine(&app)[1].1, 2.0, "one drag is one step to undo");
+
+        // With Alt held, the cut between the two is rolled: one gets shorter by what the other gets longer.
+        let cut = pos2(first_name.x - 5.0 + 2.0 * zoom + 2.0, second_name.y);
+        frame(&mut app, &context, vec![egui::Event::ModifiersChanged(egui::Modifiers::ALT)]);
+        drag(&mut app, &context, cut, cut - vec2(zoom / 2.0, 0.0));
+        frame(&mut app, &context, vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+        assert_eq!(spine(&app), [("First".to_string(), 1.5), ("Second".to_string(), 2.5)], "{}", app.status);
+        app.document.undo();
 
         // "Second" dragged by its middle onto "First" goes before it.
         let middle = second_name + vec2(zoom, 0.0);
