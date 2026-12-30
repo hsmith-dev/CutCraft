@@ -16,7 +16,7 @@ use craft_timeline::Report;
 use cutcraft_doc::interchange::{self, Document as TimelineDocument};
 use cutcraft_doc::{
     Align, Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Event, Format, Keyframe, Level, Library, Node, NodeId, Sequence, SequenceRef,
-    Tick, Transition, VideoInfo,
+    Take, Tick, Transition, VideoInfo,
 };
 use cutcraft_render::{Delivery, Quality, Renderer};
 use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -706,6 +706,20 @@ impl CutCraft {
                 self.edit(Edit::SetTitleStyle { id, style });
             }
         }
+        if !node.takes.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Takes");
+                let _ = ui.selectable_label(true, &node.name);
+                for (take, other) in node.takes.iter().enumerate() {
+                    if ui.selectable_label(false, &other.name).on_hover_text("Show this take here instead").clicked() {
+                        self.edit(Edit::ChooseTake { id, take });
+                    }
+                    if ui.small_button("✕").on_hover_text(format!("Remove the take {}", other.name)).clicked() {
+                        self.edit(Edit::RemoveTake { id, take });
+                    }
+                }
+            });
+        }
         let mut enabled = node.enabled;
         if ui.checkbox(&mut enabled, "Plays").changed() {
             self.edit(Edit::SetEnabled { id, enabled });
@@ -1044,6 +1058,15 @@ impl CutCraft {
                 && let Some(node) = self.node_of_selected_media()
             {
                 self.edit(Edit::Overwrite { at: self.playhead, node });
+            }
+            if ui
+                .button("Add as take")
+                .on_hover_text("Keep the selected media as another take of the selected node, to switch to in the inspector")
+                .clicked()
+                && let Some(id) = self.node
+                && let Some(node) = self.node_of_selected_media()
+            {
+                self.edit(Edit::AddTake { id, take: Take { name: node.name, content: node.content } });
             }
             if ui.button("Attach above").clicked()
                 && let Some(node) = self.node_of_selected_media()

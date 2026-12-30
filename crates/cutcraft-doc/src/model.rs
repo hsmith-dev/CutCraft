@@ -162,6 +162,15 @@ impl Keyframe {
     }
 }
 
+/// Something else a node could show in the same place: another try at the same shot, or another title. The node
+/// shows one at a time, and the rest wait here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Take {
+    pub name: String,
+    pub content: Content,
+}
+
 /// How loud a node is at one moment of it. Between two the level moves evenly, in decibels; before the first and
 /// after the last it stays.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -314,6 +323,9 @@ pub struct Node {
     /// The node's loudness over time, earliest first. While there are any, they stand in place of `gain_db`.
     #[serde(default)]
     pub levels: Vec<Level>,
+    /// The other takes of this node, which it does not show now.
+    #[serde(default)]
+    pub takes: Vec<Take>,
     /// Nodes that play with this one. Only spine nodes have any.
     #[serde(default)]
     pub attached: Vec<Attached>,
@@ -416,6 +428,7 @@ impl Node {
             markers: Vec::new(),
             keyframes: Vec::new(),
             levels: Vec::new(),
+            takes: Vec::new(),
             attached: Vec::new(),
         }
     }

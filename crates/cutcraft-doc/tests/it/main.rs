@@ -455,3 +455,36 @@ fn only_a_node_with_one_before_it_on_the_spine_has_a_way_in() {
     // The sound still crosses.
     assert!(sequence.spans().iter().filter_map(|span| span.levels(frames(48))).all(|(_, sound)| sound > 0.0));
 }
+
+#[test]
+fn a_node_keeps_other_takes_and_shows_the_one_chosen() {
+    use cutcraft_doc::{AssetId, Take};
+    let mut cut = Sequence::new("Cut", Format::default());
+    let seconds = |count: f64| Tick::from_seconds_f64(count);
+    let (long, short) = (AssetId(1), AssetId(2));
+    let media: MediaLengths = [(long, seconds(10.0)), (short, seconds(2.0))].into();
+    let node = Node::new("Wide", Content::Media { asset: long, source_in: seconds(1.0) }, seconds(4.0));
+    cut.apply(Edit::Append { node }, &media).unwrap();
+    cut.apply(Edit::Append { node: Node::new("After", Content::Title { text: "After".into() }, seconds(1.0)) }, &media).unwrap();
+    let id = cut.spine[0].id;
+    cut.apply(Edit::SetOpacity { id, opacity: 0.5 }, &media).unwrap();
+    let close = Take { name: "Close".into(), content: Content::Media { asset: short, source_in: Tick::ZERO } };
+    cut.apply(Edit::AddTake { id, take: close }, &media).unwrap();
+    assert_eq!((cut.spine[0].name.as_str(), cut.spine[0].duration), ("Wide", seconds(4.0)), "adding a take changes nothing shown");
+
+    // The shorter take has two seconds: the node shows it for that long, what follows closes up, and the settings stay.
+    cut.apply(Edit::ChooseTake { id, take: 0 }, &media).unwrap();
+    let node = &cut.spine[0];
+    assert_eq!((node.name.as_str(), node.duration, node.opacity), ("Close", seconds(2.0), 0.5));
+    assert_eq!(node.content, Content::Media { asset: short, source_in: Tick::ZERO });
+    assert_eq!(cut.duration(), seconds(3.0));
+    // What it showed is now the take, from where it was: choosing it again brings it back.
+    assert_eq!(node.takes, [Take { name: "Wide".into(), content: Content::Media { asset: long, source_in: seconds(1.0) } }]);
+    cut.apply(Edit::ChooseTake { id, take: 0 }, &media).unwrap();
+    assert_eq!(cut.spine[0].content, Content::Media { asset: long, source_in: seconds(1.0) });
+
+    cut.apply(Edit::ChooseTake { id, take: 3 }, &media).unwrap_err();
+    cut.apply(Edit::AddTake { id, take: Take { name: "Nothing".into(), content: Content::Gap } }, &media).unwrap_err();
+    cut.apply(Edit::RemoveTake { id, take: 0 }, &media).unwrap();
+    assert!(cut.spine[0].takes.is_empty());
+}

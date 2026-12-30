@@ -10,7 +10,7 @@ use craft_time::Tick;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    AssetId, Attached, Colour, Content, Crop, Keyframe, Level, Marker, Node, NodeId, Place, Placement, SPEEDS, Sequence, TitleStyle, Transition,
+    AssetId, Attached, Colour, Content, Crop, Keyframe, Level, Marker, Node, NodeId, Place, Placement, SPEEDS, Sequence, Take, TitleStyle, Transition,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +109,22 @@ pub enum Edit {
     RemoveKeyframe {
         id: NodeId,
         offset: Tick,
+    },
+    /// Give a node another take: something else it could show in the same place. The node goes on showing what it did.
+    AddTake {
+        id: NodeId,
+        take: Take,
+    },
+    /// Show one of a node's takes, by its place among them, in place of what the node shows; that becomes a take.
+    /// The node keeps its length, its place and its settings. If the take's media is shorter than the node needs,
+    /// the node gets shorter.
+    ChooseTake {
+        id: NodeId,
+        take: usize,
+    },
+    RemoveTake {
+        id: NodeId,
+        take: usize,
     },
     /// Say how loud the node is at one moment of it. With two or more, the level moves between them. A level
     /// already at that moment is replaced.
@@ -250,6 +266,7 @@ impl Sequence {
             node.attached[index].node.id = self.take_id();
             node.attached[index].node.attached.clear();
         }
+        node.takes.retain(|take| !matches!(take.content, Content::Gap));
         Ok(node)
     }
 
@@ -705,6 +722,42 @@ impl Sequence {
                 node.keyframes.retain(|other| other.offset != keyframe.offset);
                 node.keyframes.push(keyframe);
                 node.keyframes.sort_by_key(|keyframe| keyframe.offset);
+            }
+            Edit::AddTake { id, mut take } => {
+                if let Content::Media { source_in, .. } = &mut take.content {
+                    *source_in = (*source_in).max(Tick::ZERO);
+                }
+                let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;
+                // A gap shows nothing, so it is no take of anything, and nothing is a take of it.
+                if matches!(node.content, Content::Gap) || matches!(take.content, Content::Gap) {
+                    return Err(EditError::BadNode);
+                }
+                node.takes.push(take);
+            }
+            Edit::ChooseTake { id, take } => {
+                let rate = self.format.rate;
+                let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;
+                let Some(chosen) = node.takes.get(take).cloned() else { return Err(EditError::NothingToDo) };
+                let mut duration = node.duration;
+                if let Content::Media { asset, source_in } = &chosen.content
+                    && let Some(length) = media.get(asset)
+                {
+                    duration = duration.min(rate.snap(node.played_of((*length - *source_in).max(Tick::ZERO))));
+                }
+                if duration <= Tick::ZERO {
+                    return Err(EditError::NoSpare);
+                }
+                node.duration = duration;
+                let shown =
+                    Take { name: std::mem::replace(&mut node.name, chosen.name), content: std::mem::replace(&mut node.content, chosen.content) };
+                node.takes[take] = shown;
+            }
+            Edit::RemoveTake { id, take } => {
+                let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;
+                if take >= node.takes.len() {
+                    return Err(EditError::NothingToDo);
+                }
+                node.takes.remove(take);
             }
             Edit::SetLevel { id, level } => {
                 let level = Level { offset: self.on_grid(level.offset), ..level };

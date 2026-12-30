@@ -303,6 +303,11 @@ pub fn write(event: &Event, sequence: &Sequence, document: Document, report: &mu
             }
         }
     }
+    for placed in sequence.placed() {
+        if !placed.node.takes.is_empty() {
+            report.warn(format!("the other takes of \"{}\" are not kept", placed.node.name));
+        }
+    }
     match document {
         Document::Fcpxml => craft_timeline::fcpxml::export(&project, id, &options, report),
         Document::Otio => craft_timeline::otio::export(&project, id, &options, report),
