@@ -15,7 +15,8 @@ use craft::ui::shell::app::ShellApp;
 use craft_timeline::Report;
 use cutcraft_doc::interchange::{self, Document as TimelineDocument};
 use cutcraft_doc::{
-    Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Event, Format, Keyframe, Library, Node, NodeId, Sequence, SequenceRef, Tick, VideoInfo,
+    Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Event, Format, Keyframe, Library, Node, NodeId, Sequence, SequenceRef, Tick,
+    Transition, VideoInfo,
 };
 use cutcraft_render::Renderer;
 use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -687,10 +688,17 @@ impl CutCraft {
         let on_spine = self.sequence().is_some_and(|sequence| sequence.spine.iter().skip(1).any(|other| other.id == id));
         if on_spine {
             let mut dissolve = node.dissolve.seconds();
-            let slider = egui::Slider::new(&mut dissolve, 0.0..=4.0).text("Dissolve in (s)");
+            ui.horizontal_wrapped(|ui| {
+                for (transition, name) in Transition::ALL.into_iter().zip(["Dissolve", "Wipe", "Slide", "Dip to black"]) {
+                    if ui.selectable_label(node.transition == transition, name).clicked() {
+                        self.edit(Edit::SetTransition { id, transition });
+                    }
+                }
+            });
+            let slider = egui::Slider::new(&mut dissolve, 0.0..=4.0).text("Transition in (s)");
             if ui
                 .add(slider)
-                .on_hover_text("Dissolve from the node before this one, centred on the cut. Media needs some to spare past the cut.")
+                .on_hover_text("How long this node takes to come in over the one before, centred on the cut. Media needs some to spare past the cut.")
                 .changed()
             {
                 self.edit(Edit::SetDissolve { id, duration: Tick::from_seconds_f64(dissolve) });

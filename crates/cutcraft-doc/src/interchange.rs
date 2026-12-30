@@ -23,6 +23,7 @@ use craft_timeline::interchange::{
 use craft_timeline::{ExportOptions, FcpxmlVersion, Format as DocFormat, ImportOptions, Report};
 
 use crate::edit::{Edit, MediaLengths};
+use crate::model::Transition;
 use crate::model::{
     Asset, AssetId, AudioInfo, Colour, Content, Crop, Event, Format, Keyframe, Library, Marker, Node, Placement, Sequence, VideoInfo,
 };
@@ -80,6 +81,12 @@ struct Extra {
     fade_out: Tick,
     #[serde(default, skip_serializing_if = "is_zero")]
     dissolve: Tick,
+    #[serde(default, skip_serializing_if = "is_dissolve")]
+    transition: Transition,
+}
+
+fn is_dissolve(transition: &Transition) -> bool {
+    *transition == Transition::Dissolve
 }
 
 fn is_zero(time: &Tick) -> bool {
@@ -101,6 +108,7 @@ fn extra_of(node: &Node) -> Option<String> {
         fade_in: node.fade_in,
         fade_out: node.fade_out,
         dissolve: node.dissolve,
+        transition: node.transition,
     };
     let text = serde_json::to_string(&extra).ok()?;
     (text != "{}").then_some(text)
@@ -347,6 +355,7 @@ fn node_of(project: &Project, clip: &TrackItem, assets: &BTreeMap<ItemId, AssetI
         (node.fade_in, node.fade_out) = (extra.fade_in, extra.fade_out);
     }
     node.dissolve = extra.dissolve.clamp(Tick::ZERO, node.duration);
+    node.transition = extra.transition;
     node.markers = clip
         .markers
         .iter()

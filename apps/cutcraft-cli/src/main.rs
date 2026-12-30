@@ -267,6 +267,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 Edit::RemoveKeyframe { id, offset: Tick::ZERO },
                 Edit::SetFades { id, fade_in: second, fade_out: Tick::ZERO },
                 Edit::SetDissolve { id, duration: second },
+                Edit::SetTransition { id, transition: cutcraft_doc::Transition::Wipe },
                 Edit::SetRole { id, role: "dialogue".into() },
                 Edit::Rename { id, name: "Wide".into() },
                 Edit::SetTitle { id, text: "Hello".into() },

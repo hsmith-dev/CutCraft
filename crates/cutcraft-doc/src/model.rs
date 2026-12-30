@@ -87,6 +87,26 @@ pub enum Content {
     Title { text: String },
 }
 
+/// How a node on the spine comes in over the node before it, for as long as its `dissolve`. The sound of the two
+/// always crosses evenly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Transition {
+    /// The picture comes up evenly over the one before.
+    #[default]
+    Dissolve,
+    /// The picture is uncovered from its left edge to its right.
+    Wipe,
+    /// The picture slides in from the right, over the one before.
+    Slide,
+    /// The one before goes down to black, then this one comes up from it.
+    Dip,
+}
+
+impl Transition {
+    pub const ALL: [Transition; 4] = [Transition::Dissolve, Transition::Wipe, Transition::Slide, Transition::Dip];
+}
+
 /// Where a node's picture is, and how much of what is under it shows, at one moment of the node. Between two
 /// keyframes the picture moves evenly from one to the other; before the first and after the last it stays.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -226,6 +246,9 @@ pub struct Node {
     /// on the cut, so each node plays half of it past its own edge. Zero is a plain cut.
     #[serde(default)]
     pub dissolve: Tick,
+    /// How the node comes in over that time.
+    #[serde(default)]
+    pub transition: Transition,
     #[serde(default)]
     pub markers: Vec<Marker>,
     /// The node's placement and opacity over time, earliest first. While there are any, they stand in place of
@@ -308,6 +331,7 @@ impl Node {
             fade_in: Tick::ZERO,
             fade_out: Tick::ZERO,
             dissolve: Tick::ZERO,
+            transition: Transition::Dissolve,
             markers: Vec::new(),
             keyframes: Vec::new(),
             attached: Vec::new(),
@@ -455,10 +479,22 @@ impl Sequence {
         let mut start = Tick::ZERO;
         for (index, node) in self.spine.iter().enumerate() {
             let (lead, tail) = (half(index), half(index + 1));
-            out.push(Span { start, lane: 0, node, from: start - lead, until: start + node.duration + tail, lead: lead + lead, tail: tail + tail });
+            let after = self.spine.get(index + 1).map_or(Transition::Dissolve, |next| next.transition);
+            let (from, until) = (start - lead, start + node.duration + tail);
+            out.push(Span { start, lane: 0, node, from, until, lead: lead + lead, tail: tail + tail, leaving: after });
             for attached in &node.attached {
                 let (start, node) = (start + attached.offset, &attached.node);
-                out.push(Span { start, lane: attached.lane, node, from: start, until: start + node.duration, lead: Tick::ZERO, tail: Tick::ZERO });
+                let until = start + node.duration;
+                out.push(Span {
+                    start,
+                    lane: attached.lane,
+                    node,
+                    from: start,
+                    until,
+                    lead: Tick::ZERO,
+                    tail: Tick::ZERO,
+                    leaving: Transition::Dissolve,
+                });
             }
             start += node.duration;
         }
@@ -496,6 +532,8 @@ pub struct Span<'a> {
     pub lead: Tick,
     /// The length of the dissolve out of the node, which ends at `until`.
     pub tail: Tick,
+    /// How the node after this one comes in over it.
+    pub leaving: Transition,
 }
 
 impl Span<'_> {
@@ -518,7 +556,22 @@ impl Span<'_> {
         let fades = ramp(time - start, self.node.fade_in) * ramp(end - time, self.node.fade_out);
         let coming = ramp(time - from, self.lead);
         let going = ramp(until - time, self.tail);
-        Some((coming * fades, coming * going * fades))
+        // A dip takes the first half of its time to lose the old picture and the second to bring the new one.
+        let picture = match self.node.transition {
+            Transition::Dissolve => coming,
+            Transition::Wipe | Transition::Slide => 1.0,
+            Transition::Dip => (coming * 2.0 - 1.0).max(0.0),
+        };
+        let leaving = if self.leaving == Transition::Dip { (going * 2.0 - 1.0).max(0.0) } else { 1.0 };
+        Some((picture * leaving * fades, coming * going * fades))
+    }
+
+    /// How far the node has come in at `time`: 0 as its transition starts, 1 once it is over or if it has none.
+    pub fn arrived(&self, time: Tick) -> f64 {
+        if self.lead <= Tick::ZERO {
+            return 1.0;
+        }
+        ((time - self.from).0 as f64 / self.lead.0 as f64).clamp(0.0, 1.0)
     }
 }
 

@@ -317,3 +317,32 @@ fn a_title_with_keyframes_crosses_the_frame() {
     let (left, right) = halves(&renderer.frame(&event, &cut, Tick::from_seconds_f64(0.375)));
     assert!(left > 0 && right > 0, "and is in the middle between: {left}, {right}");
 }
+
+#[test]
+fn each_way_in_shows_the_new_picture_differently_at_the_cut() {
+    use cutcraft_doc::Transition;
+    let event = Event::new("Event");
+    let mut cut = sequence(320, 180);
+    let second = Tick::from_seconds_f64(1.0);
+    // Nothing to see, then letters in the middle of the frame.
+    for (name, text) in [("Nothing", " "), ("Words", "HHHH")] {
+        cut.apply(Edit::Append { node: Node::new(name, Content::Title { text: text.into() }, second) }, &MediaLengths::new()).unwrap();
+    }
+    let id = cut.spine[1].id;
+    cut.apply(Edit::SetDissolve { id, duration: Tick::from_seconds_f64(0.5) }, &MediaLengths::new()).unwrap();
+    let mut renderer = Renderer::new();
+    let whole = halves(&renderer.frame(&event, &cut, Tick::from_seconds_f64(1.5)));
+    let mut at_cut = |transition: Transition| {
+        if transition != Transition::Dissolve {
+            cut.apply(Edit::SetTransition { id, transition }, &MediaLengths::new()).unwrap();
+        }
+        halves(&renderer.frame(&event, &cut, second))
+    };
+    let (left, right) = at_cut(Transition::Dissolve);
+    assert!(left > 0 && right > 0 && left < whole.0 && right < whole.1, "half there, all over: {left}, {right}");
+    let (left, right) = at_cut(Transition::Wipe);
+    assert!(left > whole.0 * 9 / 10 && right < whole.1 / 10, "the left half is uncovered: {left}, {right} of {whole:?}");
+    let (left, right) = at_cut(Transition::Slide);
+    assert!(left == 0 && right > 0, "half way in from the right: {left}, {right}");
+    assert_eq!(at_cut(Transition::Dip), (0, 0), "black between the two");
+}

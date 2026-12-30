@@ -303,7 +303,7 @@ fn picture_settings_outside_their_range_are_refused() {
     // A library written before these settings existed reads with none of them set.
     let mut old = serde_json::to_value(&before).unwrap();
     for node in old["spine"].as_array_mut().unwrap() {
-        for key in ["placement", "crop", "colour", "speed", "keyframes", "fadeIn", "fadeOut", "dissolve"] {
+        for key in ["placement", "crop", "colour", "speed", "keyframes", "fadeIn", "fadeOut", "dissolve", "transition"] {
             node.as_object_mut().unwrap().remove(key);
         }
     }
@@ -322,6 +322,7 @@ fn documents_keep_how_a_node_is_placed_faded_and_dissolved() {
     (node.fade_in, node.fade_out, node.dissolve) = (frames(2), frames(4), frames(2));
     node.speed = 2.0;
     node.keyframes = vec![key(0, 0.0, 1.0), key(2, 0.25, 0.5)];
+    node.transition = cutcraft_doc::Transition::Slide;
     let (name, wrote) = (node.name.clone(), node.clone());
     // FCPXML has nowhere to keep them, and says so.
     let mut report = Report::default();
@@ -343,6 +344,7 @@ fn documents_keep_how_a_node_is_placed_faded_and_dissolved() {
         assert_eq!((got.fade_in, got.fade_out, got.dissolve), (wrote.fade_in, wrote.fade_out, wrote.dissolve), "{document:?}");
         assert_eq!((got.speed, got.duration), (wrote.speed, wrote.duration), "{document:?}");
         assert_eq!(got.keyframes, wrote.keyframes, "{document:?}");
+        assert_eq!(got.transition, wrote.transition, "{document:?}");
         // A document that asks for what no edit would allow is read without it.
         let bad = text.replace("0.125", "7.5");
         assert_ne!(bad, text);
@@ -433,4 +435,22 @@ fn a_picture_moves_between_its_keyframes_and_keeps_its_moves_when_cut() {
     fast.apply(Edit::SetSpeed { id: b, speed: 2.0 }, &media()).unwrap();
     assert_eq!(pose(&fast, b, 12), pose(&whole, b, 24));
     sequence.apply(Edit::RemoveKeyframe { id: b, offset: frames(8) }, &media()).unwrap();
+}
+
+#[test]
+fn only_a_node_with_one_before_it_on_the_spine_has_a_way_in() {
+    use cutcraft_doc::Transition;
+    let mut sequence = three();
+    let (a, b) = (id(&sequence, "A"), id(&sequence, "B"));
+    assert_eq!(sequence.apply(Edit::SetTransition { id: a, transition: Transition::Wipe }, &media()), Err(EditError::WrongPlace));
+    assert_eq!(sequence.apply(Edit::SetTransition { id: b, transition: Transition::Dissolve }, &media()), Err(EditError::NothingToDo));
+    sequence.apply(Edit::SetDissolve { id: b, duration: frames(24) }, &media()).unwrap();
+    // A dissolve shows some of both pictures all the way; a dip shows neither at the cut.
+    let at_cut =
+        |sequence: &Sequence| sequence.spans().iter().filter_map(|span| span.levels(frames(48))).map(|(picture, _)| picture).collect::<Vec<_>>();
+    assert!(at_cut(&sequence).iter().all(|level| *level > 0.0), "{:?}", at_cut(&sequence));
+    sequence.apply(Edit::SetTransition { id: b, transition: Transition::Dip }, &media()).unwrap();
+    assert_eq!(at_cut(&sequence), [0.0, 0.0]);
+    // The sound still crosses.
+    assert!(sequence.spans().iter().filter_map(|span| span.levels(frames(48))).all(|(_, sound)| sound > 0.0));
 }

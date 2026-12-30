@@ -16,7 +16,7 @@ use std::path::Path;
 
 use craft_media::isobmff::{AvcConfig, Brand, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use craft_video::h264::{Encoder, EncoderConfig, PacketFormat, RateControl, YuvFrame};
-use cutcraft_doc::{Colour, Content, Crop, Event, NodeId, Placement, Sequence, Tick};
+use cutcraft_doc::{Colour, Content, Crop, Event, NodeId, Placement, Sequence, Tick, Transition};
 
 mod text;
 use cutcraft_media::{Movie, Picture, Sound};
@@ -220,8 +220,16 @@ impl Renderer {
         playing.sort_by_key(|(span, _)| span.lane);
         for (span, level) in playing {
             let node = span.node;
-            let (placement, opacity) = node.pose_at(time - span.start);
-            let look = Look { placement, crop: node.crop, colour: node.colour, opacity: opacity * level };
+            let (mut placement, opacity) = node.pose_at(time - span.start);
+            let mut crop = node.crop;
+            let yet = 1.0 - span.arrived(time);
+            match node.transition {
+                // What is still covered is cut from the right of what the crop leaves.
+                Transition::Wipe => crop.right += (1.0 - crop.left - crop.right).max(0.0) * yet,
+                Transition::Slide => placement.x += yet,
+                Transition::Dissolve | Transition::Dip => {}
+            }
+            let look = Look { placement, crop, colour: node.colour, opacity: opacity * level };
             match &node.content {
                 Content::Gap => {}
                 Content::Title { text } => {

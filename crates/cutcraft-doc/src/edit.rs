@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use craft_time::Tick;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AssetId, Attached, Colour, Content, Crop, Keyframe, Marker, Node, NodeId, Place, Placement, SPEEDS, Sequence};
+use crate::model::{AssetId, Attached, Colour, Content, Crop, Keyframe, Marker, Node, NodeId, Place, Placement, SPEEDS, Sequence, Transition};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,6 +92,11 @@ pub enum Edit {
     SetOpacity {
         id: NodeId,
         opacity: f64,
+    },
+    /// Choose how a spine node comes in over the one before it, for as long as its dissolve.
+    SetTransition {
+        id: NodeId,
+        transition: Transition,
     },
     /// Say where the node's picture is and how much it covers at one moment of the node. With two or more, the
     /// picture moves between them. A keyframe already at that moment is replaced.
@@ -635,6 +640,20 @@ impl Sequence {
                 Content::Title { text: old } => *old = text,
                 _ => return Err(EditError::WrongPlace),
             },
+            Edit::SetTransition { id, transition } => {
+                let index = self.spine.iter().position(|node| node.id == id).ok_or(if self.node(id).is_some() {
+                    EditError::WrongPlace
+                } else {
+                    EditError::NoSuchNode(id)
+                })?;
+                if index == 0 {
+                    return Err(EditError::WrongPlace);
+                }
+                if self.spine[index].transition == transition {
+                    return Err(EditError::NothingToDo);
+                }
+                self.spine[index].transition = transition;
+            }
             Edit::SetKeyframe { id, keyframe } => {
                 let keyframe = Keyframe { offset: self.on_grid(keyframe.offset), ..keyframe };
                 let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;

@@ -28,7 +28,8 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Picture | Placement in the frame, size, turn and crop per node | Built: in frames, exports, the window's inspector and edits. Not kept by FCPXML (reported); kept by OpenTimelineIO |
 | Picture | Keyframes for a node's place, size, angle and opacity | Done, moving evenly between keyframes; they survive cuts, trims and speed changes. FCPXML does not keep them |
 | Picture | Keyframes for crop and colour, easing, and paths that curve | Not started |
-| Picture | Dissolve between neighbours on the spine, centred on the cut, picture and sound; fade in and out per node | Built. The picture coming in is laid over the one going out, so a see-through picture coming in does not fade the other away. Other transitions: not started. Transitions in imported documents are dropped, with a note |
+| Picture | Dissolve between neighbours on the spine, centred on the cut, picture and sound; fade in and out per node | Built. The picture coming in is laid over the one going out, so a see-through picture coming in does not fade the other away. Transitions in imported documents are dropped, with a note |
+| Picture | Other ways in across a cut: wipe from the left, slide in from the right, dip to black | Done; the sound crosses evenly in all of them. Other directions and shapes: not started |
 | Picture | Exposure, contrast, saturation and warmth of a node | Done, on 8-bit pictures taken as sRGB; FCPXML does not keep them |
 | Picture | Colour wheels and curves, scopes, looks, colour management | Not started (`craft-scopes`, `craft-cms`) |
 | Picture | Titles | Plain white text drawn in frames and exports, centred lines, placed and sized like any picture. One built-in font (Ubuntu Light), no shaping, so joining and right-to-left scripts do not set correctly; characters the font lacks are left out and reported. No styles. Not carried by FCPXML, with a note |
