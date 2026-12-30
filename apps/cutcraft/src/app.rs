@@ -56,8 +56,8 @@ pub struct CutCraft {
     movie_kind: usize,
     exporting: Option<Exporting>,
     viewer: Viewer,
-    /// The preview shows a waveform beside the picture.
-    scope: bool,
+    /// The scope the preview shows beside the picture, if any.
+    scope: Option<Scope>,
     /// The system's file choosers, and what each answer is for.
     choosers: Dialogs<Choice>,
 }
@@ -157,13 +157,89 @@ struct Viewer {
     scope: Option<egui::TextureHandle>,
 }
 
-/// The waveform of a frame as a picture: across it as the frame is across, the level of red, green and blue up
-/// it from none at the bottom to full at the top, brighter where more of a column has that level.
-fn waveform_of(frame: &cutcraft_render::Frame) -> (usize, usize, Vec<u8>) {
-    let signal = craft_scopes::Signal::from_rgba8_max(frame.width as usize, frame.height as usize, &frame.rgba, 256, 256);
-    let wave = craft_scopes::waveform(&signal, craft_scopes::WaveformType::Rgb, &craft_scopes::Params::default());
-    let layers: Vec<_> = wave.traces.iter().zip([[1.0, 0.3, 0.3], [0.3, 1.0, 0.3], [0.4, 0.5, 1.0]]).collect();
-    craft_scopes::paint::grids(&layers, craft_scopes::paint::waveform_reference(wave.per_column), 1.0)
+/// A way of looking at the levels and colours of the frame at the playhead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    Waveform,
+    Parade,
+    Histogram,
+    Vectorscope,
+}
+
+impl Scope {
+    const ALL: [Scope; 4] = [Scope::Waveform, Scope::Parade, Scope::Histogram, Scope::Vectorscope];
+
+    fn name(self) -> &'static str {
+        match self {
+            Scope::Waveform => "Waveform",
+            Scope::Parade => "Parade",
+            Scope::Histogram => "Histogram",
+            Scope::Vectorscope => "Vectorscope",
+        }
+    }
+
+    /// How to read it.
+    fn key(self) -> &'static str {
+        match self {
+            Scope::Waveform => "Waveform: red, green and blue, none at the bottom to full at the top",
+            Scope::Parade => "Parade: red, then green, then blue, each across the frame, none at the bottom to full at the top",
+            Scope::Histogram => "Histogram: how much of the frame is at each level, dark at the left to light at the right",
+            Scope::Vectorscope => "Vectorscope: colours out from grey at the middle, further out the stronger",
+        }
+    }
+
+    /// The scope of a frame as a picture, its colours already multiplied by its alpha.
+    fn picture(self, frame: &cutcraft_render::Frame) -> (usize, usize, Vec<u8>) {
+        const COLOURS: [[f32; 3]; 3] = [[1.0, 0.3, 0.3], [0.3, 1.0, 0.3], [0.4, 0.5, 1.0]];
+        let signal = craft_scopes::Signal::from_rgba8_max(frame.width as usize, frame.height as usize, &frame.rgba, 256, 256);
+        let params = craft_scopes::Params::default();
+        match self {
+            Scope::Waveform => {
+                let wave = craft_scopes::waveform(&signal, craft_scopes::WaveformType::Rgb, &params);
+                let layers: Vec<_> = wave.traces.iter().zip(COLOURS).collect();
+                craft_scopes::paint::grids(&layers, craft_scopes::paint::waveform_reference(wave.per_column), 1.0)
+            }
+            Scope::Parade => {
+                // Each colour's trace, painted alone, one beside the next.
+                let wave = craft_scopes::parade(&signal, craft_scopes::ParadeType::Rgb, &params);
+                let reference = craft_scopes::paint::waveform_reference(wave.per_column);
+                let parts: Vec<_> = wave.traces.iter().zip(COLOURS).map(|layer| craft_scopes::paint::grids(&[layer], reference, 1.0)).collect();
+                let height = parts.iter().map(|(_, height, _)| *height).min().unwrap_or(0);
+                let width = parts.iter().map(|(width, _, _)| *width).sum();
+                let mut pixels = Vec::with_capacity(width * height * 4);
+                for row in 0..height {
+                    for (part, _, part_pixels) in &parts {
+                        pixels.extend_from_slice(&part_pixels[row * part * 4..(row + 1) * part * 4]);
+                    }
+                }
+                (width, height, pixels)
+            }
+            Scope::Histogram => {
+                // A column for each level; each colour's bar as tall as its share of the fullest level, on a scale
+                // that keeps small shares in sight.
+                let histogram = craft_scopes::histogram(&signal, &params);
+                let channels = [&histogram.r, &histogram.g, &histogram.b];
+                let width = channels.iter().map(|channel| channel.len()).min().unwrap_or(0);
+                let height = 128usize;
+                let most = channels.iter().flat_map(|channel| channel.iter()).copied().max().unwrap_or(0).max(1);
+                let tall = |count: u32| ((f64::from(count) / f64::from(most)).sqrt() * height as f64).round() as usize;
+                let mut pixels = vec![0u8; width * height * 4];
+                for column in 0..width {
+                    for (channel, colour) in channels.iter().zip(COLOURS) {
+                        for up in 0..tall(channel[column]).min(height) {
+                            let at = ((height - 1 - up) * width + column) * 4;
+                            for (index, part) in colour.iter().enumerate() {
+                                pixels[at + index] = pixels[at + index].saturating_add((part * 150.0) as u8);
+                            }
+                            pixels[at + 3] = 255;
+                        }
+                    }
+                }
+                (width, height, pixels)
+            }
+            Scope::Vectorscope => craft_scopes::paint::vectorscope(&craft_scopes::vectorscope_yuv(&signal, &params), [1.0; 3], 1.0, true),
+        }
+    }
 }
 
 impl Viewer {
@@ -266,7 +342,7 @@ impl CutCraft {
             movie_kind: 0,
             exporting: None,
             viewer: Viewer::default(),
-            scope: false,
+            scope: None,
             choosers: Dialogs::new(Wake::none()),
         }
     }
@@ -910,15 +986,18 @@ impl CutCraft {
         let visuals = ui.visuals().clone();
         ui.painter().rect_filled(whole, CornerRadius::ZERO, visuals.extreme_bg_color);
         // The scope takes the right of the preview while it is open.
-        let (rect, beside) = if self.scope { whole.split_left_right_at_fraction(0.62) } else { (whole, Rect::NOTHING) };
-        if self.scope {
+        let (rect, beside) = if self.scope.is_some() { whole.split_left_right_at_fraction(0.62) } else { (whole, Rect::NOTHING) };
+        if let Some(kind) = self.scope {
             let inner = beside.shrink(8.0);
             ui.painter().rect_stroke(inner, CornerRadius::ZERO, visuals.widgets.noninteractive.bg_stroke, StrokeKind::Inside);
             if let Some(scope) = &self.viewer.scope {
-                ui.painter().image(scope.id(), inner, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+                // A vectorscope is round: it keeps its shape. The others fill the space.
+                let side = inner.width().min(inner.height());
+                let within = if kind == Scope::Vectorscope { Rect::from_center_size(inner.center(), vec2(side, side)) } else { inner };
+                ui.painter().image(scope.id(), within, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
             }
-            let label = "Waveform: red, green and blue, none at the bottom to full at the top";
-            ui.painter().text(inner.left_top() + vec2(4.0, 4.0), Align2::LEFT_TOP, label, FontId::proportional(11.0), visuals.text_color());
+            let key = ui.painter().layout(kind.key().to_string(), FontId::proportional(11.0), visuals.text_color(), inner.width() - 8.0);
+            ui.painter().galley(inner.left_top() + vec2(4.0, 4.0), key, visuals.text_color());
         }
         let playing = self.playing();
         let library = self.document.library();
@@ -929,8 +1008,8 @@ impl CutCraft {
             if let Some((wanted, frame)) = self.viewer.take() {
                 let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
                 let texture = ui.ctx().load_texture("cutcraft preview", image, egui::TextureOptions::LINEAR);
-                self.viewer.scope = self.scope.then(|| {
-                    let (width, height, pixels) = waveform_of(&frame);
+                self.viewer.scope = self.scope.map(|kind| {
+                    let (width, height, pixels) = kind.picture(&frame);
                     let image = egui::ColorImage::from_rgba_premultiplied([width, height], &pixels);
                     ui.ctx().load_texture("cutcraft scope", image, egui::TextureOptions::LINEAR)
                 });
@@ -1037,7 +1116,14 @@ impl CutCraft {
                 ui.label(reading).on_hover_text("The loudest of the sound being heard now, left over right; 0 dB is full");
                 ui.ctx().request_repaint();
             }
-            if ui.checkbox(&mut self.scope, "Scope").on_hover_text("Show the waveform of the frame at the playhead").changed() {
+            let before = self.scope;
+            egui::ComboBox::from_id_salt("cutcraft scope").width(90.0).selected_text(self.scope.map_or("No scope", Scope::name)).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.scope, None, "No scope");
+                for kind in Scope::ALL {
+                    ui.selectable_value(&mut self.scope, Some(kind), kind.name()).on_hover_text(kind.key());
+                }
+            });
+            if self.scope != before {
                 // The frame on screen is asked for again, to draw its waveform or to let it go.
                 self.viewer.shown = None;
                 self.viewer.coming = None;
@@ -1717,7 +1803,7 @@ mod tests {
         let mut renderer = Renderer::new();
         // Lit pixels in the top half of the scope and in the bottom half.
         let lit = |time: Tick, renderer: &mut Renderer| {
-            let (width, height, pixels) = waveform_of(&renderer.frame_within(event, sequence, time, 320));
+            let (width, height, pixels) = Scope::Waveform.picture(&renderer.frame_within(event, sequence, time, 320));
             assert!(width > 0 && height > 1 && pixels.len() == width * height * 4);
             let count = |rows: &[u8]| rows.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] > 0).count();
             let (top, bottom) = pixels.split_at(width * (height / 2) * 4);
@@ -1727,5 +1813,25 @@ mod tests {
         assert!(top == 0 && bottom > 0, "past the end the frame is black: {top}, {bottom}");
         let (top, bottom) = lit(Tick::ZERO, &mut renderer);
         assert!(top > 0 && bottom > 0, "white letters on black: {top}, {bottom}");
+
+        // The other scopes of the same two frames. A histogram's bars are at the left for black, and at the right
+        // too for white letters; a parade is three waveforms wide; a vectorscope of black and white is lit only
+        // about its middle, where grey is.
+        let black = renderer.frame_within(event, sequence, second + second, 320);
+        let letters = renderer.frame_within(event, sequence, Tick::ZERO, 320);
+        let lit_in = |(width, height, pixels): &(usize, usize, Vec<u8>), columns: std::ops::Range<usize>, rows: std::ops::Range<usize>| {
+            assert_eq!(pixels.len(), width * height * 4);
+            rows.flat_map(|row| columns.clone().map(move |column| (row * width + column) * 4 + 3)).filter(|at| pixels[*at] > 0).count()
+        };
+        let (dark, both) = (Scope::Histogram.picture(&black), Scope::Histogram.picture(&letters));
+        let right = both.0 / 2..both.0;
+        assert!(lit_in(&dark, right.clone(), 0..dark.1) == 0 && lit_in(&both, right, 0..both.1) > 0);
+        assert!(lit_in(&dark, 0..dark.0 / 2, 0..dark.1) > 0);
+        let (wave, parade) = (Scope::Waveform.picture(&letters), Scope::Parade.picture(&letters));
+        assert!(parade.0 > wave.0 * 2 && lit_in(&parade, parade.0 * 2 / 3..parade.0, 0..parade.1) > 0);
+        let round = Scope::Vectorscope.picture(&letters);
+        let (side, third) = (round.0, round.0 / 3);
+        assert!(lit_in(&round, third..side - third, third..side - third) > 0);
+        assert_eq!(lit_in(&round, 0..side, 0..third / 2), 0, "nothing in a grey frame is far from the middle");
     }
 }
