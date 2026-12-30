@@ -21,3 +21,9 @@ cutcraft-media = { workspace = true }
 cutcraft-render = { workspace = true }
 egui = { workspace = true }
 raw-window-handle = { workspace = true }
+
+[dev-dependencies]
+craft = { workspace = true, features = ["ui-testing", "ui-snapshot"] }
+# The snapshot renderer of this revision builds only with the contract crate's `suite` feature.
+craft-ui-contract = { workspace = true, features = ["suite"] }
+craft-png = { workspace = true }

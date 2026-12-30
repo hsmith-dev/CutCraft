@@ -39,6 +39,7 @@ craft-scopes = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a
 craft-jpeg = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }
 craft-mcp = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }
 craft-mcp-server = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }
+craft-ui-contract = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }
 craft-png = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }
 clap = { version = "4", features = ["derive"] }
 craft = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b", features = ["ui-app", "dialogs"] }

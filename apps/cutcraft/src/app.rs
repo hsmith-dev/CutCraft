@@ -41,6 +41,8 @@ pub struct CutCraft {
     find: String,
     /// Whether the shelf leaves out media marked as rejected.
     hide_rejected: bool,
+    /// Whether the row where file names are typed is shown.
+    typing: bool,
     /// Whether the selected node's picture is being dragged in the preview, and a step of that has been made.
     posing: bool,
     /// Whether the preview shows the frame under the pointer while it is over the sequence view.
@@ -104,6 +106,8 @@ enum Choice {
     Look,
     /// Where to write a proxy of the chosen media.
     Proxy,
+    /// A timeline document to read as a new sequence.
+    ReadTimeline,
     /// A caption file to read as the sequence's captions.
     Captions,
     /// Where to write the sequence's captions.
@@ -142,6 +146,255 @@ fn read_library(path: &std::path::Path) -> Result<Library, String> {
 type Sorting = (usize, AssetId, Option<Rating>, Option<Vec<String>>);
 
 /// The movies the window writes: a name, how closely the picture is kept, and what the sequence's width is divided by.
+/// A small drawn sign, for what the window's font has no letter for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sign {
+    Play,
+    Pause,
+    Start,
+    Sequence,
+    Movie,
+    Sound,
+    Group,
+    Star,
+}
+
+impl Sign {
+    /// What the sign stands for, in words.
+    fn name(self) -> &'static str {
+        match self {
+            Sign::Play => "Play",
+            Sign::Pause => "Pause",
+            Sign::Start => "To start",
+            Sign::Sequence => "A sequence",
+            Sign::Movie => "Pictures",
+            Sign::Sound => "Sound alone",
+            Sign::Group => "Angles grouped",
+            Sign::Star => "A favourite",
+        }
+    }
+
+    /// Draws the sign in the middle of `rect`, as large as fits.
+    fn paint(self, painter: &egui::Painter, rect: Rect, colour: egui::Color32) {
+        let side = rect.width().min(rect.height());
+        let rect = Rect::from_center_size(rect.center(), vec2(side, side));
+        // A place in the sign's square, each way from 0 to 1.
+        let at = |x: f32, y: f32| pos2(rect.left() + x * side, rect.top() + y * side);
+        let filled = |points: Vec<egui::Pos2>| painter.add(egui::Shape::convex_polygon(points, colour, Stroke::NONE));
+        let bar = |from: egui::Pos2, to: egui::Pos2| painter.rect_filled(Rect::from_two_pos(from, to), CornerRadius::same(1), colour);
+        let line = Stroke::new((side / 9.0).max(1.0), colour);
+        match self {
+            Sign::Play => {
+                filled(vec![at(0.2, 0.1), at(0.9, 0.5), at(0.2, 0.9)]);
+            }
+            Sign::Pause => {
+                bar(at(0.18, 0.12), at(0.42, 0.88));
+                bar(at(0.58, 0.12), at(0.82, 0.88));
+            }
+            Sign::Start => {
+                bar(at(0.12, 0.12), at(0.28, 0.88));
+                filled(vec![at(0.9, 0.1), at(0.32, 0.5), at(0.9, 0.9)]);
+            }
+            Sign::Sequence => {
+                bar(at(0.05, 0.2), at(0.6, 0.42));
+                bar(at(0.68, 0.2), at(0.95, 0.42));
+                bar(at(0.05, 0.58), at(0.35, 0.8));
+                bar(at(0.43, 0.58), at(0.95, 0.8));
+            }
+            Sign::Movie => {
+                painter.rect_stroke(Rect::from_two_pos(at(0.06, 0.16), at(0.94, 0.84)), CornerRadius::same(2), line, StrokeKind::Inside);
+                filled(vec![at(0.38, 0.32), at(0.7, 0.5), at(0.38, 0.68)]);
+            }
+            Sign::Sound => {
+                for (x, tall) in [(0.14, 0.3), (0.32, 0.7), (0.5, 0.95), (0.68, 0.5), (0.86, 0.25)] {
+                    painter.line_segment([at(x, 0.5 - tall / 2.0), at(x, 0.5 + tall / 2.0)], line);
+                }
+            }
+            Sign::Group => {
+                for (x, y) in [(0.06, 0.1), (0.54, 0.1), (0.06, 0.56), (0.54, 0.56)] {
+                    painter.rect_stroke(Rect::from_two_pos(at(x, y), at(x + 0.4, y + 0.34)), CornerRadius::same(1), line, StrokeKind::Inside);
+                }
+            }
+            Sign::Star => {
+                let middle = at(0.5, 0.54);
+                let point = |index: usize| {
+                    let reach = if index.is_multiple_of(2) { 0.5 } else { 0.21 } * side;
+                    let angle = std::f32::consts::PI * (index as f32 / 5.0 - 0.5);
+                    middle + vec2(angle.cos(), angle.sin()) * reach
+                };
+                // A star is not convex: it is drawn as five points around a middle.
+                for tip in (0..10).step_by(2) {
+                    filled(vec![point((tip + 9) % 10), point(tip), point(tip + 1), middle]);
+                }
+            }
+        }
+    }
+
+    /// Shows the sign as a mark in a row of text; pointing at it says what it stands for.
+    fn show(self, ui: &mut Ui) -> egui::Response {
+        let side = ui.text_style_height(&egui::TextStyle::Body) * 0.8;
+        let (rect, response) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+        self.paint(ui.painter(), rect, ui.visuals().weak_text_color());
+        response.on_hover_text(self.name())
+    }
+
+    /// Shows the sign as a button.
+    fn button(self, ui: &mut Ui, hint: &str) -> egui::Response {
+        let side = ui.spacing().interact_size.y;
+        let (rect, response) = ui.allocate_exact_size(vec2(side + 6.0, side), Sense::click());
+        let visuals = ui.style().interact(&response);
+        ui.painter().rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
+        self.paint(ui.painter(), rect.shrink(5.0), visuals.fg_stroke.color);
+        response.on_hover_text(hint)
+    }
+}
+
+/// A time as hours, minutes, seconds and frames, for frames that long.
+fn clock(time: Tick, frame: Tick) -> String {
+    let frames = if frame.0 > 0 { time.0.max(0) / frame.0 } else { 0 };
+    let each = if frame.0 > 0 { (Tick::from_seconds_f64(1.0).0 as f64 / frame.0 as f64).round().max(1.0) as i128 } else { 1 };
+    let (seconds, over) = (frames as i128 / each, frames as i128 % each);
+    format!("{:02}:{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60, over)
+}
+
+/// What a menu, a button or a key can ask the window to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Open,
+    Save,
+    SaveAs,
+    AddMedia,
+    ReadTimeline,
+    WriteTimeline,
+    ReadCaptions,
+    WriteCaptions,
+    ExportMovie,
+    ExportStill,
+    Undo,
+    Redo,
+    Cut,
+    Delete,
+    Lift,
+    RemoveMarked,
+    MarkFrom,
+    MarkTo,
+    Unmark,
+    Marker,
+    Play,
+    ToStart,
+    Append,
+    Insert,
+    Overwrite,
+    Fit,
+    AttachAbove,
+    AttachBelow,
+    Title,
+    HoldFrame,
+    AddTake,
+    Loudness,
+}
+
+impl Act {
+    /// The act as a menu and a button name it.
+    fn name(self) -> &'static str {
+        match self {
+            Act::Open => "Open…",
+            Act::Save => "Save",
+            Act::SaveAs => "Save as…",
+            Act::AddMedia => "Add media…",
+            Act::ReadTimeline => "Read timeline…",
+            Act::WriteTimeline => "Write timeline…",
+            Act::ReadCaptions => "Read captions…",
+            Act::WriteCaptions => "Write captions…",
+            Act::ExportMovie => "Export movie…",
+            Act::ExportStill => "Export still…",
+            Act::Undo => "Undo",
+            Act::Redo => "Redo",
+            Act::Cut => "Cut at playhead",
+            Act::Delete => "Delete",
+            Act::Lift => "Lift",
+            Act::RemoveMarked => "Remove marked",
+            Act::MarkFrom => "Mark from",
+            Act::MarkTo => "Mark to",
+            Act::Unmark => "Unmark",
+            Act::Marker => "Add marker",
+            Act::Play => "Play or pause",
+            Act::ToStart => "To start",
+            Act::Append => "Append",
+            Act::Insert => "Insert",
+            Act::Overwrite => "Overwrite",
+            Act::Fit => "Fit",
+            Act::AttachAbove => "Attach above",
+            Act::AttachBelow => "Attach below",
+            Act::Title => "Title",
+            Act::HoldFrame => "Hold frame",
+            Act::AddTake => "Add as take",
+            Act::Loudness => "Loudness",
+        }
+    }
+
+    /// What the act does, in a sentence.
+    fn hint(self) -> &'static str {
+        match self {
+            Act::Open => "Open a library file",
+            Act::Save => "Save the library to its file",
+            Act::SaveAs => "Choose where to save the library",
+            Act::AddMedia => "Choose files to add to the selected event. Files dropped on the window are added too",
+            Act::ReadTimeline => "Read an OpenTimelineIO, FCPXML, XMEML or edit decision list file as a new sequence",
+            Act::WriteTimeline => "Choose where to write the sequence as a timeline document",
+            Act::ReadCaptions => "Read a caption file as the sequence's captions, in place of those it has",
+            Act::WriteCaptions => "Write the sequence's captions as a caption file",
+            Act::ExportMovie => {
+                "Write the sequence as an H.264 movie with AAC sound, or its sound alone. Only the marked stretch, when one is marked"
+            }
+            Act::ExportStill => "Write the frame at the playhead as a PNG picture",
+            Act::Undo => "Take the last change back",
+            Act::Redo => "Make the change that was taken back again",
+            Act::Cut => "Cut everything playing at the playhead in two",
+            Act::Delete => "Remove the node and close the space",
+            Act::Lift => "Remove the node and leave a gap",
+            Act::RemoveMarked => "Take the marked stretch away and close up",
+            Act::MarkFrom => "Mark a stretch of the sequence from the playhead",
+            Act::MarkTo => "Mark a stretch of the sequence up to the playhead",
+            Act::Unmark => "Forget the marked stretch",
+            Act::Marker => "Put a marker at the playhead",
+            Act::Play => "Play the sequence from the playhead, or stop",
+            Act::ToStart => "Move the playhead to the start and stop",
+            Act::Append => "Put the selected media at the end of the spine",
+            Act::Insert => "Put the selected media in at the playhead; what follows moves later",
+            Act::Overwrite => "Put the selected media over the spine at the playhead; nothing moves",
+            Act::Fit => "Put the selected media over the marked stretch, faster or slower so that all of it plays there; nothing moves",
+            Act::AttachAbove => "Attach the selected media above the spine at the playhead",
+            Act::AttachBelow => "Attach the selected media below the spine at the playhead",
+            Act::Title => "Attach two seconds of text at the playhead",
+            Act::HoldFrame => "Hold the frame at the playhead for two seconds, in silence; what follows moves later. Trim it to the length wanted",
+            Act::AddTake => "Keep the selected media as another take of the selected node, to switch to in its settings",
+            Act::Loudness => "Measure how loud the sequence is, heard whole: LUFS, its highest peak and its range",
+        }
+    }
+
+    /// The keys that ask for the act, where it has any.
+    fn keys(self) -> Option<egui::KeyboardShortcut> {
+        use egui::{Key, Modifiers};
+        let (modifiers, key) = match self {
+            Act::Save => (Modifiers::COMMAND, Key::S),
+            Act::Undo => (Modifiers::COMMAND, Key::Z),
+            Act::Redo => (Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
+            Act::Cut => (Modifiers::COMMAND, Key::B),
+            Act::Delete | Act::RemoveMarked => (Modifiers::NONE, Key::Delete),
+            Act::Lift => (Modifiers::SHIFT, Key::Delete),
+            Act::MarkFrom => (Modifiers::NONE, Key::I),
+            Act::MarkTo => (Modifiers::NONE, Key::O),
+            Act::Unmark => (Modifiers::NONE, Key::U),
+            Act::Marker => (Modifiers::NONE, Key::M),
+            Act::Play => (Modifiers::NONE, Key::Space),
+            Act::ToStart => (Modifiers::NONE, Key::Home),
+            _ => return None,
+        };
+        Some(egui::KeyboardShortcut::new(modifiers, key))
+    }
+}
+
 const MOVIES: [(&str, Quality, u32); 4] = [
     ("Full size", Quality::Good, 1),
     ("Full size, best", Quality::Best, 1),
@@ -426,6 +679,7 @@ impl CutCraft {
             glances: Default::default(),
             skimming: false,
             posing: false,
+            typing: false,
             skim: None,
             scope: None,
             choosers: Dialogs::new(Wake::none()),
@@ -487,6 +741,10 @@ impl CutCraft {
                                 self.export_movie();
                             }
                             Choice::Still => self.write_still(&ending_in(&path, &["png"], "png")),
+                            Choice::ReadTimeline => {
+                                self.exchange = path.display().to_string();
+                                self.import();
+                            }
                             Choice::Relink => self.relink(&path),
                             Choice::Look => self.add_look(&path),
                             Choice::Proxy => self.make_proxy(ending_in(&path, &["mp4"], "mp4")),
@@ -495,7 +753,10 @@ impl CutCraft {
                         }
                     }
                 }
-                (_, Answer::Unavailable(why)) => self.status = format!("No file chooser could be shown ({why}). Type the file's name instead."),
+                (_, Answer::Unavailable(why)) => {
+                    self.typing = true;
+                    self.status = format!("No file chooser could be shown ({why}). Type the file's name in the row under the menus instead.");
+                }
                 _ => {}
             }
         }
@@ -791,26 +1052,196 @@ impl CutCraft {
         };
     }
 
+    /// The menus, with the library's name at their end; and under them, when asked for, the row where file names
+    /// are typed, for where no file chooser can be shown.
     fn top_bar(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Open…").on_hover_text("Open a library file").clicked() {
-                self.choosers.ask(FileDialog::open().title("Open a library").filter("CutCraft library", &["cutcraft"]), Choice::Library);
+        use Act::*;
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                self.menu(ui, &[Some(Open), Some(Save), Some(SaveAs), None, Some(AddMedia), Some(ReadTimeline), Some(ReadCaptions), None]);
+                self.menu(ui, &[Some(ExportMovie), Some(ExportStill), Some(WriteTimeline), Some(WriteCaptions)]);
+                ui.menu_button("Movie size", |ui| {
+                    for (index, (name, _, _)) in MOVIES.iter().enumerate() {
+                        if ui.radio_value(&mut self.movie_kind, index, *name).clicked() {
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            ui.menu_button("Edit", |ui| {
+                self.menu(ui, &[Some(Undo), Some(Redo), None, Some(Cut), Some(Delete), Some(Lift), None, Some(RemoveMarked)]);
+            });
+            ui.menu_button("Mark", |ui| self.menu(ui, &[Some(MarkFrom), Some(MarkTo), Some(Unmark), None, Some(Marker)]));
+            ui.menu_button("Sequence", |ui| {
+                self.menu(ui, &[Some(Append), Some(Insert), Some(Overwrite), Some(Fit), None, Some(AttachAbove), Some(AttachBelow), Some(Title)]);
+                self.menu(ui, &[None, Some(HoldFrame), Some(AddTake), None, Some(Loudness)]);
+            });
+            ui.menu_button("View", |ui| {
+                self.menu(ui, &[Some(Play), Some(ToStart), None]);
+                let before = self.scope;
+                ui.menu_button("Scope", |ui| {
+                    let mut chosen = ui.radio_value(&mut self.scope, None, "None").clicked();
+                    for kind in Scope::ALL {
+                        chosen |= ui.radio_value(&mut self.scope, Some(kind), kind.name()).on_hover_text(kind.key()).clicked();
+                    }
+                    if chosen {
+                        ui.close();
+                    }
+                });
+                if self.scope != before {
+                    // The frame on screen is asked for again, to draw its waveform or to let it go.
+                    (self.viewer.shown, self.viewer.coming, self.viewer.scope) = (None, None, None);
+                }
+                ui.checkbox(&mut self.skimming, "Skim")
+                    .on_hover_text("Show the frame under the pointer while it is over the sequence, without moving the playhead");
+                ui.checkbox(&mut self.viewer.originals, "Originals").on_hover_text("Show media's own files in the preview even where it has a proxy");
+                ui.separator();
+                ui.checkbox(&mut self.typing, "Type file names")
+                    .on_hover_text("Show a row to type file names in, for where no file chooser can be shown");
+            });
+            // The library's name at the far end, with a dot while it has changes that are not saved.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let name = std::path::Path::new(self.path.trim()).file_stem().and_then(|name| name.to_str()).unwrap_or("").to_string();
+                let name = if name.is_empty() { "Not saved yet".to_string() } else { name };
+                let title = if self.document.is_dirty() { format!("{name} •") } else { name };
+                ui.label(egui::RichText::new(title).weak()).on_hover_text(match self.path.trim() {
+                    "" => "This library has no file yet".to_string(),
+                    path => path.to_string(),
+                });
+            });
+        });
+        if self.typing {
+            self.typed_names(ui);
+        }
+    }
+
+    /// The acts of one menu, with their keys; `None` is a line between them.
+    fn menu(&mut self, ui: &mut Ui, acts: &[Option<Act>]) {
+        for act in acts {
+            let Some(act) = *act else {
+                ui.separator();
+                continue;
+            };
+            let mut button = egui::Button::new(act.name());
+            if let Some(keys) = act.keys() {
+                button = button.shortcut_text(ui.ctx().format_shortcut(&keys));
             }
-            ui.label("Library file");
-            ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(170.0).hint_text("film.cutcraft"));
-            let save = if self.document.is_dirty() { "Save •" } else { "Save" };
-            if ui.button(save).clicked() {
-                self.save();
+            if ui.add_enabled(self.can(act), button).on_hover_text(act.hint()).clicked() {
+                self.act(act, ui.ctx());
+                ui.close();
             }
-            if ui.button("Save as…").on_hover_text("Choose where to save the library").clicked() {
-                self.choosers.ask(FileDialog::save().title("Save the library").filter("CutCraft library", &["cutcraft"]), Choice::SaveLibrary);
+        }
+    }
+
+    /// Whether an act can be done now.
+    fn can(&self, act: Act) -> bool {
+        match act {
+            Act::Undo => self.document.can_undo(),
+            Act::Redo => self.document.can_redo(),
+            Act::Delete | Act::Lift | Act::AddTake => self.node.is_some(),
+            Act::Fit | Act::RemoveMarked | Act::Unmark => self.range.is_some(),
+            Act::ExportMovie => self.exporting.is_none(),
+            Act::Loudness => self.measuring.is_none(),
+            Act::WriteCaptions => self.sequence().is_some_and(|sequence| !sequence.captions.is_empty()),
+            _ => true,
+        }
+    }
+
+    /// Does what a menu, a button or a key asks for.
+    fn act(&mut self, act: Act, context: &egui::Context) {
+        let library = ("CutCraft library", ["cutcraft"]);
+        let captions = cutcraft_doc::captions::endings();
+        match act {
+            Act::Open => self.choosers.ask(FileDialog::open().title("Open a library").filter(library.0, &library.1), Choice::Library),
+            Act::Save if self.path.trim().is_empty() => self.act(Act::SaveAs, context),
+            Act::Save => self.save(),
+            Act::SaveAs => self.choosers.ask(FileDialog::save().title("Save the library").filter(library.0, &library.1), Choice::SaveLibrary),
+            Act::AddMedia => self.choosers.ask(FileDialog::open_many().title("Add media").filter("Media", &MEDIA_FILES), Choice::Media),
+            Act::ReadTimeline => {
+                let dialog = FileDialog::open().title("Read a timeline document").filter("Timeline documents", &["otio", "fcpxml", "xml", "edl"]);
+                self.choosers.ask(dialog, Choice::ReadTimeline);
             }
-            ui.separator();
-            if ui.add_enabled(self.document.can_undo(), egui::Button::new("Undo")).clicked() {
+            Act::WriteTimeline => {
+                let dialog = FileDialog::save()
+                    .title("Write a timeline document")
+                    .filter("OpenTimelineIO", &["otio"])
+                    .filter("FCPXML", &["fcpxml"])
+                    .filter("XMEML", &["xml"])
+                    .filter("Edit decision list", &["edl"]);
+                self.choosers.ask(dialog, Choice::Timeline);
+            }
+            Act::ReadCaptions => self.choosers.ask(FileDialog::open().title("Read captions").filter("Caption files", &captions), Choice::Captions),
+            Act::WriteCaptions => {
+                let dialog = FileDialog::save()
+                    .title("Write captions")
+                    .filter("SubRip", &["srt"])
+                    .filter("WebVTT", &["vtt"])
+                    .filter("Caption files", &captions);
+                self.choosers.ask(dialog, Choice::WriteCaptions);
+            }
+            Act::ExportMovie => {
+                let dialog = FileDialog::save().title("Write a movie").filter("MP4 movie", &["mp4"]).filter("WAV sound", &["wav"]);
+                self.choosers.ask(dialog, Choice::Movie);
+            }
+            Act::ExportStill => self.choosers.ask(FileDialog::save().title("Write a still picture").filter("PNG picture", &["png"]), Choice::Still),
+            Act::Undo => {
                 self.document.undo();
             }
-            if ui.add_enabled(self.document.can_redo(), egui::Button::new("Redo")).clicked() {
+            Act::Redo => {
                 self.document.redo();
+            }
+            Act::Cut => self.edit(Edit::Cut { at: self.playhead, all: true }),
+            Act::Delete => {
+                if let Some(id) = self.node {
+                    self.edit(Edit::Delete { id });
+                }
+            }
+            Act::Lift => {
+                if let Some(id) = self.node {
+                    self.edit(Edit::Lift { id });
+                }
+            }
+            Act::RemoveMarked => {
+                if let Some((from, until)) = self.range.take() {
+                    self.edit(Edit::RemoveRange { from, until, close: true });
+                }
+            }
+            Act::MarkFrom => self.mark_range(Some(self.playhead), None),
+            Act::MarkTo => self.mark_range(None, Some(self.playhead)),
+            Act::Unmark => self.range = None,
+            Act::Marker => self.mark(),
+            Act::Play => self.running = !self.running,
+            Act::ToStart => (self.playhead, self.running) = (Tick::ZERO, false),
+            Act::Append | Act::Insert | Act::Overwrite | Act::Fit | Act::AttachAbove | Act::AttachBelow | Act::AddTake => {
+                let Some(node) = self.node_of_selected_media() else { return };
+                let at = self.playhead;
+                match (act, self.range, self.node) {
+                    (Act::Append, ..) => self.edit(Edit::Append { node }),
+                    (Act::Insert, ..) => self.edit(Edit::Insert { at, node }),
+                    (Act::Overwrite, ..) => self.edit(Edit::Overwrite { at, node }),
+                    (Act::Fit, Some((from, until)), _) => self.edit(Edit::Fit { from, until, node }),
+                    (Act::AttachAbove, ..) => self.edit(Edit::Attach { at, lane: 1, node }),
+                    (Act::AttachBelow, ..) => self.edit(Edit::Attach { at, lane: -1, node }),
+                    (Act::AddTake, _, Some(id)) => self.edit(Edit::AddTake { id, take: Take { name: node.name, content: node.content } }),
+                    _ => {}
+                }
+            }
+            Act::Title => {
+                let node = Node::new("Title", Content::Title { text: "Title".into() }, Tick::from_seconds_f64(2.0));
+                self.edit(Edit::Attach { at: self.playhead, lane: 2, node });
+            }
+            Act::HoldFrame => self.edit(Edit::Freeze { at: self.playhead, duration: Tick::from_seconds_f64(2.0) }),
+            Act::Loudness => self.measure_loudness(context),
+        }
+    }
+
+    /// The row where file names are typed in place of choosing them.
+    fn typed_names(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Library file");
+            ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(170.0).hint_text("film.cutcraft"));
+            if ui.button("Save").clicked() {
+                self.save();
             }
             ui.separator();
             ui.label("Timeline document");
@@ -821,67 +1252,11 @@ impl CutCraft {
             if ui.button("Write").clicked() {
                 self.export();
             }
-            if ui.button("Write as…").on_hover_text("Choose where to write the sequence as a timeline document").clicked() {
-                let dialog = FileDialog::save()
-                    .title("Write a timeline document")
-                    .filter("OpenTimelineIO", &["otio"])
-                    .filter("FCPXML", &["fcpxml"])
-                    .filter("XMEML", &["xml"])
-                    .filter("Edit decision list", &["edl"]);
-                self.choosers.ask(dialog, Choice::Timeline);
-            }
             ui.separator();
             ui.label("Movie");
             ui.add(egui::TextEdit::singleline(&mut self.movie_path).desired_width(120.0).hint_text("cut.mp4 or cut.wav"));
-            egui::ComboBox::from_id_salt("cutcraft movie kind").width(70.0).selected_text(MOVIES[self.movie_kind.min(MOVIES.len() - 1)].0).show_ui(
-                ui,
-                |ui| {
-                    for (index, (name, _, _)) in MOVIES.iter().enumerate() {
-                        ui.selectable_value(&mut self.movie_kind, index, *name);
-                    }
-                },
-            );
-            if ui
-                .add_enabled(self.exporting.is_none(), egui::Button::new("Export"))
-                .on_hover_text("Write the sequence as an H.264 movie with AAC sound")
-                .clicked()
-            {
+            if ui.add_enabled(self.exporting.is_none(), egui::Button::new("Export")).clicked() {
                 self.export_movie();
-            }
-            if ui
-                .add_enabled(self.exporting.is_none(), egui::Button::new("Export as…"))
-                .on_hover_text("Choose where to write the movie, or the sound alone")
-                .clicked()
-            {
-                let dialog = FileDialog::save().title("Write a movie").filter("MP4 movie", &["mp4"]).filter("WAV sound", &["wav"]);
-                self.choosers.ask(dialog, Choice::Movie);
-            }
-            if ui.button("Still…").on_hover_text("Write the frame at the playhead as a PNG picture").clicked() {
-                self.choosers.ask(FileDialog::save().title("Write a still picture").filter("PNG picture", &["png"]), Choice::Still);
-            }
-            let loudness = ui.add_enabled(self.measuring.is_none(), egui::Button::new("Loudness"));
-            if loudness.on_hover_text("Measure how loud the sequence is, heard whole: LUFS, its highest peak and its range").clicked() {
-                self.measure_loudness(ui.ctx());
-            }
-            ui.separator();
-            let endings = cutcraft_doc::captions::endings();
-            if ui.button("Captions…").on_hover_text("Read a caption file as the sequence's captions, in place of those it has").clicked() {
-                self.choosers.ask(FileDialog::open().title("Read captions").filter("Caption files", &endings), Choice::Captions);
-            }
-            let (count, mut burn) = self.sequence().map_or((0, false), |sequence| (sequence.captions.len(), sequence.burn_captions));
-            if count > 0 {
-                if ui.button("Write captions…").on_hover_text("Write the sequence's captions as a caption file").clicked() {
-                    let dialog = FileDialog::save()
-                        .title("Write captions")
-                        .filter("SubRip", &["srt"])
-                        .filter("WebVTT", &["vtt"])
-                        .filter("Caption files", &endings);
-                    self.choosers.ask(dialog, Choice::WriteCaptions);
-                }
-                let drawn = ui.checkbox(&mut burn, format!("Draw the {count} captions in the picture"));
-                if drawn.on_hover_text("In the preview and in movies and stills that are written").changed() {
-                    self.edit(Edit::BurnCaptions { on: burn });
-                }
             }
         });
     }
@@ -1046,10 +1421,12 @@ impl CutCraft {
         {
             self.choosers.ask(FileDialog::open_many().title("Add media").filter("Media", &MEDIA_FILES), Choice::Media);
         }
-        ui.add(egui::TextEdit::singleline(&mut self.media_path).hint_text("clip.mp4, still.png or sound.wav"));
-        if ui.button("Add media file").on_hover_text("Read the named file and add it to the selected event").clicked() {
-            let path = self.media_path.clone();
-            self.add_media_at(&path);
+        if self.typing {
+            ui.add(egui::TextEdit::singleline(&mut self.media_path).hint_text("clip.mp4, still.png or sound.wav"));
+            if ui.button("Add media file").on_hover_text("Read the named file and add it to the selected event").clicked() {
+                let path = self.media_path.clone();
+                self.add_media_at(&path);
+            }
         }
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.find).desired_width(110.0).hint_text("Find media"))
@@ -1071,13 +1448,13 @@ impl CutCraft {
             }
             for search in &kept {
                 if ui
-                    .selectable_label(typed.to_lowercase() == search.to_lowercase(), format!("⌕ {search}"))
+                    .selectable_label(typed.to_lowercase() == search.to_lowercase(), format!("“{search}”"))
                     .on_hover_text("Search for these words again")
                     .clicked()
                 {
                     self.find = search.clone();
                 }
-                if ui.small_button("✕").on_hover_text(format!("Forget the search for {search}")).clicked() {
+                if ui.small_button("×").on_hover_text(format!("Forget the search for {search}")).clicked() {
                     self.document.change(|library| library.events.get_mut(at).is_some_and(|event| event.forget_search(search)));
                 }
             }
@@ -1096,7 +1473,8 @@ impl CutCraft {
                     for (index, sequence) in event.sequences.iter().enumerate() {
                         let here = SequenceRef { event: event_index, sequence: index };
                         ui.horizontal(|ui| {
-                            if ui.selectable_label(self.at == here, format!("▤ {}", sequence.name)).clicked() {
+                            Sign::Sequence.show(ui);
+                            if ui.selectable_label(self.at == here, &sequence.name).clicked() {
                                 self.at = here;
                                 self.node = None;
                                 self.playhead = Tick::ZERO;
@@ -1109,31 +1487,35 @@ impl CutCraft {
                     }
                     for asset in &event.assets {
                         let kind = if asset.sequence.is_some() {
-                            "▤ in"
+                            Sign::Sequence
                         } else if !asset.angles.is_empty() {
-                            "◫"
+                            Sign::Group
                         } else if asset.video.is_some() {
-                            "▶"
+                            Sign::Movie
                         } else {
-                            "♪"
+                            Sign::Sound
                         };
                         let chosen = self.at.event == event_index && self.asset == Some(asset.id);
                         if !asset.found_by(&self.find) || (self.hide_rejected && asset.rating == Rating::Rejected) {
                             hidden += 1;
                             continue;
                         }
-                        let kind = match asset.rating {
-                            Rating::Unrated => kind.to_string(),
-                            Rating::Favorite => format!("★ {kind}"),
-                            Rating::Rejected => format!("✕ {kind}"),
-                        };
+                        // Used as media of the event's other sequences, a sequence is said to be so in words.
+                        let nested = if asset.sequence.is_some() { "in " } else { "" };
                         let length = lengths.get(&asset.id).copied().unwrap_or(asset.duration).seconds();
                         // Media of its own, not a sequence or a group, that has no file yet: said in words, not by colour.
                         let of_a_file = asset.sequence.is_none() && asset.angles.is_empty();
                         let no_file = if of_a_file && asset.path.is_none() { "  (no file)" } else { "" };
-                        if ui.selectable_label(chosen, format!("{kind} {}  {length:.1} s{no_file}", asset.name)).clicked() {
-                            self.asset = Some(asset.id);
-                        }
+                        ui.horizontal(|ui| {
+                            kind.show(ui);
+                            let rejected = if asset.rating == Rating::Rejected { "  (rejected)" } else { "" };
+                            if ui.selectable_label(chosen, format!("{nested}{}  {length:.1} s{no_file}{rejected}", asset.name)).clicked() {
+                                self.asset = Some(asset.id);
+                            }
+                            if asset.rating == Rating::Favorite {
+                                Sign::Star.show(ui);
+                            }
+                        });
                         if chosen && of_a_file {
                             let find = ui.small_button("Find file…").on_hover_text(match &asset.path {
                                 Some(path) => format!("Now {path}. Choose the file this media is now: one that was moved, or a better copy"),
@@ -1387,7 +1769,7 @@ impl CutCraft {
                     if ui.selectable_label(false, &other.name).on_hover_text("Show this take here instead").clicked() {
                         self.edit(Edit::ChooseTake { id, take });
                     }
-                    if ui.small_button("✕").on_hover_text(format!("Remove the take {}", other.name)).clicked() {
+                    if ui.small_button("×").on_hover_text(format!("Remove the take {}", other.name)).clicked() {
                         self.edit(Edit::RemoveTake { id, take });
                     }
                 }
@@ -1415,7 +1797,7 @@ impl CutCraft {
                 self.edit(Edit::SetLevel { id, level: Level { offset, gain_db } });
             }
             for level in &node.levels {
-                let text = format!("{:.2} s {:+.0} dB ✕", level.offset.seconds(), level.gain_db);
+                let text = format!("{:.2} s {:+.0} dB ×", level.offset.seconds(), level.gain_db);
                 if ui.small_button(text).on_hover_text("Remove this level").clicked() {
                     self.edit(Edit::RemoveLevel { id, offset: level.offset });
                 }
@@ -1463,7 +1845,7 @@ impl CutCraft {
                 self.edit(Edit::SetSmooth { id, smooth });
             }
             for keyframe in &node.keyframes {
-                let remove = ui.small_button(format!("{:.2} s ✕", keyframe.offset.seconds())).on_hover_text("Remove this keyframe");
+                let remove = ui.small_button(format!("{:.2} s ×", keyframe.offset.seconds())).on_hover_text("Remove this keyframe");
                 if remove.clicked() {
                     self.edit(Edit::RemoveKeyframe { id, offset: keyframe.offset });
                 }
@@ -1491,7 +1873,7 @@ impl CutCraft {
                     if let Effect::Blur { amount } | Effect::Vignette { amount } = effect {
                         changed |= ui.add(egui::Slider::new(amount, 0.0..=1.0)).changed();
                     }
-                    if ui.small_button("✕").on_hover_text("Take this effect away").clicked() {
+                    if ui.small_button("×").on_hover_text("Take this effect away").clicked() {
                         gone = Some(index);
                     }
                 });
@@ -1741,7 +2123,7 @@ impl CutCraft {
                 if ui.add(egui::TextEdit::singleline(&mut name).desired_width(120.0).hint_text("Marker")).changed() {
                     self.edit(Edit::AddMarker { id, offset: marker.offset, name });
                 }
-                let remove = ui.small_button(format!("{:.2} s ✕", marker.offset.seconds())).on_hover_text("Remove this marker");
+                let remove = ui.small_button(format!("{:.2} s ×", marker.offset.seconds())).on_hover_text("Remove this marker");
                 if remove.clicked() {
                     self.edit(Edit::RemoveMarker { id, offset: marker.offset });
                 }
@@ -1768,10 +2150,10 @@ impl CutCraft {
         if matches!(node.content, Content::Media { .. }) {
             ui.horizontal(|ui| {
                 ui.label("Slip");
-                if ui.small_button("◀").clicked() {
+                if ui.small_button("←").clicked() {
                     self.edit(Edit::Slip { id, delta: Tick(-frame.0) });
                 }
-                if ui.small_button("▶").clicked() {
+                if ui.small_button("→").clicked() {
                     self.edit(Edit::Slip { id, delta: frame });
                 }
             });
@@ -1951,15 +2333,19 @@ impl CutCraft {
         ui.ctx().request_repaint();
     }
 
+    /// The row over the sequence: playing and where the playhead is, the edits made most, and how far in it is zoomed.
     fn tools(&mut self, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            if ui.button(if self.running { "Pause" } else { "Play" }).on_hover_text("Space").clicked() {
-                self.running = !self.running;
+        ui.horizontal(|ui| {
+            let (play, hint) = if self.running { (Sign::Pause, "Pause (Space)") } else { (Sign::Play, "Play (Space)") };
+            if play.button(ui, hint).clicked() {
+                self.act(Act::Play, ui.ctx());
             }
-            if ui.button("To start").clicked() {
-                self.playhead = Tick::ZERO;
-                self.running = false;
+            if Sign::Start.button(ui, "To start (Home)").clicked() {
+                self.act(Act::ToStart, ui.ctx());
             }
+            let rate = self.sequence().map(|sequence| sequence.format.rate);
+            let clock = rate.map_or_else(|| format!("{:.2} s", self.playhead.seconds()), |rate| clock(self.playhead, rate.frame_duration()));
+            ui.label(egui::RichText::new(clock).monospace().strong()).on_hover_text("Where the playhead is: hours, minutes, seconds and frames");
             // How loud each side is now, as a bar and as a number: 60 dB of room below full.
             if let Some(speaker) = &self.speaker {
                 let (left, right) = speaker.levels();
@@ -1976,116 +2362,34 @@ impl CutCraft {
                 ui.label(reading).on_hover_text("The loudest of the sound being heard now, left over right; 0 dB is full");
                 ui.ctx().request_repaint();
             }
-            let before = self.scope;
-            egui::ComboBox::from_id_salt("cutcraft scope").width(90.0).selected_text(self.scope.map_or("No scope", Scope::name)).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.scope, None, "No scope");
-                for kind in Scope::ALL {
-                    ui.selectable_value(&mut self.scope, Some(kind), kind.name()).on_hover_text(kind.key());
+            ui.separator();
+            for act in [Act::Append, Act::Insert, Act::Overwrite, Act::AttachAbove, Act::Title, Act::Cut] {
+                let name = if act == Act::Cut { "Cut" } else { act.name() };
+                if ui.add_enabled(self.can(act), egui::Button::new(name)).on_hover_text(act.hint()).clicked() {
+                    self.act(act, ui.ctx());
                 }
+            }
+            if self.range.is_some() {
+                ui.separator();
+                for act in [Act::Fit, Act::RemoveMarked, Act::Unmark] {
+                    if ui.button(act.name()).on_hover_text(act.hint()).clicked() {
+                        self.act(act, ui.ctx());
+                    }
+                }
+            }
+            let (count, mut burn) = self.sequence().map_or((0, false), |sequence| (sequence.captions.len(), sequence.burn_captions));
+            if count > 0 {
+                ui.separator();
+                let drawn = ui.checkbox(&mut burn, format!("Draw the {count} captions in the picture"));
+                if drawn.on_hover_text("In the preview and in movies and stills that are written").changed() {
+                    self.edit(Edit::BurnCaptions { on: burn });
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add(egui::Slider::new(&mut self.zoom, 8.0..=400.0).logarithmic(true).show_value(false))
+                    .on_hover_text("Zoom: how wide a second is drawn");
+                ui.label(egui::RichText::new("Zoom").weak());
             });
-            if self.scope != before {
-                // The frame on screen is asked for again, to draw its waveform or to let it go.
-                self.viewer.shown = None;
-                self.viewer.coming = None;
-                self.viewer.scope = None;
-            }
-            ui.separator();
-            if ui.button("Append").on_hover_text("Put the selected media at the end of the spine").clicked()
-                && let Some(node) = self.node_of_selected_media()
-            {
-                self.edit(Edit::Append { node });
-            }
-            if ui.button("Insert").on_hover_text("Put the selected media in at the playhead; what follows moves later").clicked()
-                && let Some(node) = self.node_of_selected_media()
-            {
-                self.edit(Edit::Insert { at: self.playhead, node });
-            }
-            if ui.button("Overwrite").on_hover_text("Put the selected media over the spine at the playhead; nothing moves").clicked()
-                && let Some(node) = self.node_of_selected_media()
-            {
-                self.edit(Edit::Overwrite { at: self.playhead, node });
-            }
-            let fit = ui.add_enabled(self.range.is_some(), egui::Button::new("Fit"));
-            let fit =
-                fit.on_hover_text("Put the selected media over the marked stretch, faster or slower so that all of it plays there; nothing moves");
-            if fit.clicked()
-                && let (Some((from, until)), Some(node)) = (self.range, self.node_of_selected_media())
-            {
-                self.edit(Edit::Fit { from, until, node });
-            }
-            if ui
-                .button("Hold frame")
-                .on_hover_text("Hold the frame at the playhead for two seconds, in silence; what follows moves later. Trim it to the length wanted")
-                .clicked()
-            {
-                self.edit(Edit::Freeze { at: self.playhead, duration: Tick::from_seconds_f64(2.0) });
-            }
-            if ui
-                .button("Add as take")
-                .on_hover_text("Keep the selected media as another take of the selected node, to switch to in the inspector")
-                .clicked()
-                && let Some(id) = self.node
-                && let Some(node) = self.node_of_selected_media()
-            {
-                self.edit(Edit::AddTake { id, take: Take { name: node.name, content: node.content } });
-            }
-            if ui.button("Attach above").clicked()
-                && let Some(node) = self.node_of_selected_media()
-            {
-                self.edit(Edit::Attach { at: self.playhead, lane: 1, node });
-            }
-            if ui.button("Attach below").clicked()
-                && let Some(node) = self.node_of_selected_media()
-            {
-                self.edit(Edit::Attach { at: self.playhead, lane: -1, node });
-            }
-            if ui.button("Title").on_hover_text("Attach two seconds of text at the playhead").clicked() {
-                let node = Node::new("Title", Content::Title { text: "Title".into() }, Tick::from_seconds_f64(2.0));
-                self.edit(Edit::Attach { at: self.playhead, lane: 2, node });
-            }
-            ui.separator();
-            if ui.button("Mark from").on_hover_text("Mark a stretch of the sequence from the playhead (I)").clicked() {
-                self.mark_range(Some(self.playhead), None);
-            }
-            if ui.button("Mark to").on_hover_text("Mark a stretch of the sequence up to the playhead (O)").clicked() {
-                self.mark_range(None, Some(self.playhead));
-            }
-            if let Some((from, until)) = self.range {
-                if ui.button("Remove marked").on_hover_text("Take the marked stretch away and close up (Delete; Shift leaves a gap)").clicked() {
-                    self.edit(Edit::RemoveRange { from, until, close: true });
-                    self.range = None;
-                }
-                if ui.button("Unmark").on_hover_text("Forget the marked stretch (U)").clicked() {
-                    self.range = None;
-                }
-            }
-            if ui.button("Cut").on_hover_text("Cut everything playing at the playhead in two (⌘B)").clicked() {
-                self.edit(Edit::Cut { at: self.playhead, all: true });
-            }
-            if ui
-                .add_enabled(self.node.is_some(), egui::Button::new("Delete"))
-                .on_hover_text("Remove the node and close the space (Delete)")
-                .clicked()
-                && let Some(id) = self.node
-            {
-                self.edit(Edit::Delete { id });
-            }
-            if ui
-                .add_enabled(self.node.is_some(), egui::Button::new("Lift"))
-                .on_hover_text("Remove the node and leave a gap (Shift Delete)")
-                .clicked()
-                && let Some(id) = self.node
-            {
-                self.edit(Edit::Lift { id });
-            }
-        });
-        // A row of its own: a slider at the end of a full row of buttons would be pushed out of the window.
-        ui.horizontal(|ui| {
-            ui.add(egui::Slider::new(&mut self.zoom, 8.0..=400.0).logarithmic(true).text("Zoom"));
-            ui.checkbox(&mut self.viewer.originals, "Originals").on_hover_text("Show media's own files in the preview even where it has a proxy");
-            ui.checkbox(&mut self.skimming, "Skim")
-                .on_hover_text("Show the frame under the pointer while it is over the sequence, without moving the playhead");
-            ui.label(format!("Playhead {:.2} s", self.playhead.seconds()));
         });
     }
 
@@ -2171,7 +2475,6 @@ impl CutCraft {
                 // What a node is shows in a mark as well as in where it sits, not in colour alone.
                 let mark = match &node.content {
                     Content::Title { .. } => "T ",
-                    Content::Media { .. } if placed.lane < 0 => "♪ ",
                     _ => "",
                 };
                 let text = if chosen { visuals.selection.stroke.color } else { visuals.text_color() };
@@ -2421,7 +2724,7 @@ impl CutCraft {
                 self.document.undo()
             };
         } else if command && pressed(Key::S) {
-            self.save();
+            self.act(Act::Save, ui.ctx());
         } else if command && pressed(Key::B) {
             self.edit(Edit::Cut { at: self.playhead, all: true });
         } else if pressed(Key::I) {
@@ -2496,7 +2799,7 @@ fn notes(report: &Report) -> String {
 
 impl ShellApp for CutCraft {
     fn frame_input(&mut self) -> FrameInput {
-        FrameInput::new(RootEnv::new())
+        FrameInput::new(RootEnv::new().mode(craft::theme::Mode::Dark))
     }
 
     fn ui(&mut self, ui: &mut Ui) {
@@ -2663,6 +2966,27 @@ mod tests {
         }
         frame(app, context, vec![button(to, false)]);
         frame(app, context, Vec::new());
+    }
+
+    /// Draws the whole window, as the framework runs it, to the PNG file `CUTCRAFT_TEST_PICTURE` names: the way to
+    /// look at the window where there is no screen. It does nothing when that is not set.
+    #[test]
+    fn the_window_is_drawn_to_a_picture_file_when_one_is_asked_for() {
+        let Some(path) = std::env::var_os("CUTCRAFT_TEST_PICTURE") else { return };
+        let mut opened = CutCraft::open(std::env::var_os("CUTCRAFT_TEST_LIBRARY").map(std::path::PathBuf::from));
+        opened.node = opened.sequence().and_then(|sequence| sequence.spine.first()).map(|node| node.id);
+        opened.status = std::env::var("CUTCRAFT_TEST_STATUS").unwrap_or_default();
+        let app = std::rc::Rc::new(std::cell::RefCell::new(opened));
+        let mut fixture = craft::ui::testing::app_fixture(app.clone());
+        fixture.window(vec2(1440.0, 900.0)).pixels_per_point(2.0).record_paint();
+        fixture.settle();
+        let paint = fixture.take_paint().unwrap();
+        let mut renderer = craft::ui::testing::snapshot::Renderer::new();
+        let image = renderer.render(fixture.ctx(), paint).unwrap();
+        renderer.finish();
+        let mut png = Vec::new();
+        craft_png::write_8bit(&mut png, image.width(), image.height(), craft_png::Layout::Rgba, image.as_raw()).unwrap();
+        std::fs::write(path, png).unwrap();
     }
 
     /// Presses at the first place, moves through the others with `modifiers` held, and lets go at the last.
@@ -2888,11 +3212,11 @@ mod tests {
         app.find = "NIGHT rain".into();
         assert!(!app.document.change(|library| library.events[0].keep_search("Night Rain")));
         app.find.clear();
-        click(&mut app, "⌕ night rain");
+        click(&mut app, "“night rain”");
         assert_eq!(app.find, "night rain");
         app.document.change(|library| library.events[0].forget_search("NIGHT RAIN"));
         assert!(app.document.library().events[0].searches.is_empty());
-        assert!(!written(&mut app, &context).iter().any(|(_, text)| text.contains("⌕")));
+        assert!(!written(&mut app, &context).iter().any(|(_, text)| text == "“night rain”"));
     }
 
     /// A node on grouped media shows each angle's picture at the playhead in its settings, and a click on one
@@ -2995,8 +3319,11 @@ mod tests {
         app.add_media_at(&made::tone().display().to_string());
         let asset = app.document.library().events[0].assets[0].id;
         app.edit(Edit::Append { node: Node::new("Tone", Content::Media { asset, source_in: Tick::ZERO }, Tick::from_seconds_f64(1.0)) });
-        let at = name_at(&mut app, &context, "Loudness");
-        drag(&mut app, &context, at, at);
+        // In the Sequence menu, which is opened first.
+        for name in ["Sequence", "Loudness"] {
+            let at = name_at(&mut app, &context, name);
+            drag(&mut app, &context, at, at);
+        }
         assert!(app.measuring.is_some() && app.status.starts_with("Measuring"), "{}", app.status);
         let waited = std::time::Instant::now();
         while app.measuring.is_some() {
@@ -3019,7 +3346,11 @@ mod tests {
         let context = egui::Context::default();
         app.edit(Edit::Append { node: Node::new("Words", Content::Title { text: "Hello".into() }, Tick::from_seconds_f64(2.0)) });
         let has = |app: &mut CutCraft, part: &str| written(app, &context).iter().any(|(_, text)| text.contains(part));
-        assert!(!has(&mut app, "Write captions…"), "nothing to write yet");
+        assert!(!app.can(Act::WriteCaptions), "nothing to write yet");
+        let at = name_at(&mut app, &context, "File");
+        drag(&mut app, &context, at, at);
+        assert!(has(&mut app, "Write captions…"), "it is in the File menu all the same, greyed");
+        key(&mut app, &context, egui::Key::Escape, egui::Modifiers::NONE);
         let chosen = file.clone();
         app.choosers.set_override(Some(Box::new(move |_| Answer::Paths(vec![chosen.clone()]))));
         app.choosers.ask(FileDialog::open(), Choice::Captions);
@@ -3027,6 +3358,7 @@ mod tests {
         frame(&mut app, &context, Vec::new());
         assert_eq!(app.sequence().unwrap().captions.len(), 1, "{}", app.status);
         assert!(has(&mut app, "caption: “Good morning”") && has(&mut app, "Draw the 1 captions in the picture"));
+        assert!(app.can(Act::WriteCaptions));
         app.playhead = Tick::from_seconds_f64(1.5);
         assert!(!has(&mut app, "Good morning"), "it has ended by then");
         // Drawn into the picture by its checkbox, in one step that undo takes back.
@@ -3291,7 +3623,7 @@ mod tests {
         };
         click(&mut app, "Add keyframe");
         assert_eq!(keyframes(&app).iter().map(|keyframe| keyframe.offset).collect::<Vec<_>>(), [app.playhead], "{}", app.status);
-        click(&mut app, "0.50 s ✕");
+        click(&mut app, "0.50 s ×");
         assert!(keyframes(&app).is_empty(), "{}", app.status);
         // Off the node there is no moment of it to keep.
         app.playhead = second + second + second;

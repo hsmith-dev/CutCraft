@@ -31,7 +31,9 @@ cargo test --workspace
 
 Each run of the [CI workflow](.github/workflows/ci.yml) checks, tests and builds on all three systems, and keeps the built `cutcraft` and `cutcraft-cli` of each as a download on the run's page.
 
-In the window, **Add media…** and **Open…** show the system's file chooser, and files dropped on the window are added too. The files to save and export to are typed for now.
+The window's menus (File, Edit, Mark, Sequence, View) hold everything it does; files are opened, saved and exported through the system's file chooser, and files dropped on the window are added too. Where no chooser can be shown, **View → Type file names** shows a row to type them in.
+
+To look at the window where there is no screen, one trial draws it to a picture: `CUTCRAFT_TEST_PICTURE=window.png cargo test -p cutcraft picture_file` (and `CUTCRAFT_TEST_LIBRARY=film.cutcraft` to draw it on a library).
 
 ## Command line
 
