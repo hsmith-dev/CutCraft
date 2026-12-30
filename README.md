@@ -48,6 +48,8 @@ cutcraft-cli import film.cutcraft other.otio
 cutcraft-cli info film.cutcraft
 ```
 
+For an agent, `cutcraft-cli mcp --automation-read-root <folder> --automation-write-root <folder>` serves the same work as Model Context Protocol tools, and a frame of a sequence as a picture. It reads files only inside the read roots, writes only inside the write roots, and does not start without both.
+
 `add-media` reads an MP4, QuickTime, PNG, JPEG, WAV, AIFF or MP3 file for its length, picture and sound; with `--seconds` it records what you tell it instead. An import or export prints a note for everything the document could not carry.
 
 ## Layout

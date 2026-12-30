@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+mod agent;
+
 use clap::{Parser, Subcommand};
 use craft_timeline::Report;
 use cutcraft_doc::interchange::{self, Document as TimelineDocument};
@@ -114,6 +116,16 @@ enum Command {
         #[arg(long)]
         until: Option<f64>,
     },
+    /// Serve the Model Context Protocol on standard input and output, for an agent to work with libraries. Files are
+    /// read only inside the read roots and written only inside the write roots; it does not start without both.
+    Mcp {
+        /// A folder files may be read in. May be given more than once.
+        #[arg(long = "automation-read-root")]
+        read: Vec<PathBuf>,
+        /// A folder files may be written in. May be given more than once.
+        #[arg(long = "automation-write-root")]
+        write: Vec<PathBuf>,
+    },
     /// Write a sequence as an FCPXML or OpenTimelineIO document, by the output's extension.
     Export {
         library: PathBuf,
@@ -190,8 +202,71 @@ fn info(library: &Library) {
     }
 }
 
+/// One of every edit, to show how each is written.
+fn examples() -> Vec<Edit> {
+    use cutcraft_doc::{AssetId, Content, Edge, Node, NodeId, Tick};
+    let second = Tick::from_seconds_f64(1.0);
+    let node = Node::new("Clip", Content::Media { asset: AssetId(1), source_in: Tick::ZERO }, second);
+    let id = NodeId(1);
+    vec![
+        Edit::Append { node: node.clone() },
+        Edit::Insert { at: second, node: node.clone() },
+        Edit::Overwrite { at: second, node: node.clone() },
+        Edit::Attach { at: second, lane: 1, node: Node::new("Title", Content::Title { text: "Hello".into() }, second) },
+        Edit::Delete { id },
+        Edit::Lift { id },
+        Edit::Cut { at: second, all: false },
+        Edit::Trim { id, edge: Edge::End, delta: second },
+        Edit::Roll { id, delta: second },
+        Edit::Slip { id, delta: second },
+        Edit::Reorder { id, to: 0 },
+        Edit::MoveAttached { id, at: second, lane: -1 },
+        Edit::SetEnabled { id, enabled: false },
+        Edit::SetGain { id, gain_db: -6.0 },
+        Edit::SetOpacity { id, opacity: 0.5 },
+        Edit::SetPlacement { id, placement: cutcraft_doc::Placement { x: 0.25, y: -0.25, scale: 0.5, rotation: 15.0 } },
+        Edit::SetCrop { id, crop: cutcraft_doc::Crop { left: 0.1, top: 0.0, right: 0.1, bottom: 0.0 } },
+        Edit::SetColour { id, colour: cutcraft_doc::Colour { exposure: 0.5, contrast: 1.1, saturation: 0.9, warmth: 0.2 } },
+        Edit::SetSpeed { id, speed: 2.0 },
+        Edit::SetKeyframe { id, keyframe: cutcraft_doc::Keyframe { offset: Tick::ZERO, placement: Default::default(), opacity: 1.0 } },
+        Edit::RemoveKeyframe { id, offset: Tick::ZERO },
+        Edit::AddTake { id, take: cutcraft_doc::Take { name: "Take 2".into(), content: Content::Title { text: "Again".into() } } },
+        Edit::ChooseTake { id, take: 0 },
+        Edit::RemoveTake { id, take: 0 },
+        Edit::SetLevel { id, level: cutcraft_doc::Level { offset: second, gain_db: -12.0 } },
+        Edit::RemoveLevel { id, offset: second },
+        Edit::SetFades { id, fade_in: second, fade_out: Tick::ZERO },
+        Edit::SetDissolve { id, duration: second },
+        Edit::SetTransition { id, transition: cutcraft_doc::Transition::Wipe },
+        Edit::SetRole { id, role: "dialogue".into() },
+        Edit::Rename { id, name: "Wide".into() },
+        Edit::SetTitle { id, text: "Hello".into() },
+        Edit::SetTitleStyle { id, style: cutcraft_doc::TitleStyle { colour: [255, 220, 0], align: cutcraft_doc::Align::Left, backing: 0.5 } },
+        Edit::AddMarker { id, offset: Tick::ZERO, name: "Here".into() },
+        Edit::RemoveMarker { id, offset: Tick::ZERO },
+    ]
+}
+
+/// The length, picture and sound of the media file at `path`.
+fn facts(path: &Path) -> Result<(cutcraft_doc::Tick, Option<VideoInfo>, Option<AudioInfo>), String> {
+    let facts = cutcraft_media::probe(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let video = facts.picture.map(|(width, height, rate)| VideoInfo { width, height, rate });
+    let audio = facts.sound.map(|(sample_rate, channels)| AudioInfo { sample_rate, channels });
+    Ok((facts.duration, video, audio))
+}
+
+fn quality_of(name: &str) -> Result<cutcraft_render::Quality, String> {
+    match name {
+        "small" => Ok(cutcraft_render::Quality::Small),
+        "good" => Ok(cutcraft_render::Quality::Good),
+        "best" => Ok(cutcraft_render::Quality::Best),
+        other => Err(format!("{other}: the quality is small, good or best")),
+    }
+}
+
 fn run(cli: Cli) -> Result<(), String> {
     match cli.command {
+        Command::Mcp { read, write } => agent::serve(&read, &write),
         Command::New { library, name } => {
             let text = Library::new(name).to_json().map_err(|error| error.to_string())?;
             craft_atomic::write_new(&library, text.as_bytes()).map_err(|error| format!("{}: {error}", library.display()))
@@ -228,12 +303,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Command::AddMedia { library, path, event, seconds, picture, rate: frames, channels } => {
             let mut loaded = read(&library)?;
             let (duration, video, audio) = match seconds {
-                None => {
-                    let facts = cutcraft_media::probe(Path::new(&path)).map_err(|error| format!("{path}: {error}"))?;
-                    let video = facts.picture.map(|(width, height, rate)| VideoInfo { width, height, rate });
-                    let audio = facts.sound.map(|(sample_rate, channels)| AudioInfo { sample_rate, channels });
-                    (facts.duration, video, audio)
-                }
+                None => facts(Path::new(&path))?,
                 Some(seconds) => {
                     if !seconds.is_finite() || seconds <= 0.0 || seconds > 1.0e6 {
                         return Err("the length must be more than 0 seconds".into());
@@ -277,49 +347,8 @@ fn run(cli: Cli) -> Result<(), String> {
             write(&library, document.library())
         }
         Command::Edits => {
-            use cutcraft_doc::{AssetId, Content, Edge, Node, NodeId, Tick};
-            let second = Tick::from_seconds_f64(1.0);
-            let node = Node::new("Clip", Content::Media { asset: AssetId(1), source_in: Tick::ZERO }, second);
-            let id = NodeId(1);
-            let examples = [
-                Edit::Append { node: node.clone() },
-                Edit::Insert { at: second, node: node.clone() },
-                Edit::Overwrite { at: second, node: node.clone() },
-                Edit::Attach { at: second, lane: 1, node: Node::new("Title", Content::Title { text: "Hello".into() }, second) },
-                Edit::Delete { id },
-                Edit::Lift { id },
-                Edit::Cut { at: second, all: false },
-                Edit::Trim { id, edge: Edge::End, delta: second },
-                Edit::Roll { id, delta: second },
-                Edit::Slip { id, delta: second },
-                Edit::Reorder { id, to: 0 },
-                Edit::MoveAttached { id, at: second, lane: -1 },
-                Edit::SetEnabled { id, enabled: false },
-                Edit::SetGain { id, gain_db: -6.0 },
-                Edit::SetOpacity { id, opacity: 0.5 },
-                Edit::SetPlacement { id, placement: cutcraft_doc::Placement { x: 0.25, y: -0.25, scale: 0.5, rotation: 15.0 } },
-                Edit::SetCrop { id, crop: cutcraft_doc::Crop { left: 0.1, top: 0.0, right: 0.1, bottom: 0.0 } },
-                Edit::SetColour { id, colour: cutcraft_doc::Colour { exposure: 0.5, contrast: 1.1, saturation: 0.9, warmth: 0.2 } },
-                Edit::SetSpeed { id, speed: 2.0 },
-                Edit::SetKeyframe { id, keyframe: cutcraft_doc::Keyframe { offset: Tick::ZERO, placement: Default::default(), opacity: 1.0 } },
-                Edit::RemoveKeyframe { id, offset: Tick::ZERO },
-                Edit::AddTake { id, take: cutcraft_doc::Take { name: "Take 2".into(), content: Content::Title { text: "Again".into() } } },
-                Edit::ChooseTake { id, take: 0 },
-                Edit::RemoveTake { id, take: 0 },
-                Edit::SetLevel { id, level: cutcraft_doc::Level { offset: second, gain_db: -12.0 } },
-                Edit::RemoveLevel { id, offset: second },
-                Edit::SetFades { id, fade_in: second, fade_out: Tick::ZERO },
-                Edit::SetDissolve { id, duration: second },
-                Edit::SetTransition { id, transition: cutcraft_doc::Transition::Wipe },
-                Edit::SetRole { id, role: "dialogue".into() },
-                Edit::Rename { id, name: "Wide".into() },
-                Edit::SetTitle { id, text: "Hello".into() },
-                Edit::SetTitleStyle { id, style: cutcraft_doc::TitleStyle { colour: [255, 220, 0], align: cutcraft_doc::Align::Left, backing: 0.5 } },
-                Edit::AddMarker { id, offset: Tick::ZERO, name: "Here".into() },
-                Edit::RemoveMarker { id, offset: Tick::ZERO },
-            ];
             println!("Times are in ticks: {} to the second.", craft_timeline::TICKS_PER_SECOND);
-            for example in examples {
+            for example in examples() {
                 println!("{}", serde_json::to_string(&example).map_err(|error| error.to_string())?);
             }
             Ok(())
@@ -339,12 +368,7 @@ fn run(cli: Cli) -> Result<(), String> {
             write(&library, &loaded)
         }
         Command::Render { library, movie, event, sequence, wide, quality, from: starts, until } => {
-            let quality = match quality.as_str() {
-                "small" => cutcraft_render::Quality::Small,
-                "good" => cutcraft_render::Quality::Good,
-                "best" => cutcraft_render::Quality::Best,
-                other => return Err(format!("{other}: the quality is small, good or best")),
-            };
+            let quality = quality_of(&quality)?;
             if !starts.is_finite() || until.is_some_and(|until| !until.is_finite()) {
                 return Err("the times must be numbers of seconds".into());
             }

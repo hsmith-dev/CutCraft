@@ -1667,6 +1667,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-mcp-server"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b#fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "craft-media"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b#fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b"
@@ -2494,6 +2502,9 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "craft-atomic",
+ "craft-mcp",
+ "craft-mcp-server",
+ "craft-png",
  "craft-timeline",
  "cutcraft-doc",
  "cutcraft-media",

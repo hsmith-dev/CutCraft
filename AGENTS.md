@@ -68,7 +68,7 @@ CutCraft is a video editor: a Cargo workspace (edition 2024, resolver 3).
 - `crates/cutcraft-doc`: the document (library, events, media, trackless sequences), every edit as an `Edit` value, undo history, and FCPXML and OpenTimelineIO interchange through `craft-timeline`. No GUI and no file access.
 - `crates/cutcraft-media`: reading media files: what one holds (`probe`) and its pictures (`Movie`), over `craft-media` and `craft-video`. Its file trials read the movie the render crate's trials make (`crates/cutcraft-render/tests/it/made.rs`), or the one `CUTCRAFT_TEST_MOVIE` names.
 - `crates/cutcraft-render`: the frame a sequence shows at a time (`Renderer`), its sound (`Renderer::mix`), titles as pictures (`text`) and movie export (`export`). The window's preview and the CLI both use it. Its file trials make their own movie with `export`, so they run the same on every system.
-- `apps/cutcraft-cli`: the command line. Everything the window does is an `Edit` or a library change the CLI can also make.
+- `apps/cutcraft-cli`: the command line. Everything the window does is an `Edit` or a library change the CLI can also make. `cutcraft-cli mcp` (`src/agent.rs`) is the agent entry point.
 - `apps/cutcraft`: the window, on the Craft framework (`craft`, feature `ui-app`). Its trials run the window without a screen; the one that opens the machine's sound output runs only with `CUTCRAFT_TEST_SPEAKER` set, and plays silence.
 - **Clean room:** [docs/clean-room.md](docs/clean-room.md). No one who writes code here opens, runs, disassembles or reads the install of any proprietary editor.
 - **Feature names** are our own words; [docs/roadmap.md](docs/roadmap.md) lists them.

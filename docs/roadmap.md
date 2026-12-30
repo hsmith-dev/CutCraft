@@ -53,4 +53,4 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Interface | Menus, docking | Not started |
 | Interface | Translation, screen-reader names for the sequence view | Not started |
 | Automation | Every edit as JSON from the command line | Built |
-| Automation | MCP entry point confined to read and write roots | Not started |
+| Automation | MCP entry point confined to read and write roots | Built: `cutcraft-cli mcp` serves twelve tools over standard input and output: make and read libraries, add media and sequences, every edit, a frame as a picture, movies and timeline documents. It works on library files, not on an open window. Tried by hand with a few requests, and by its trial; not yet with an agent |
