@@ -303,7 +303,7 @@ fn picture_settings_outside_their_range_are_refused() {
     // A library written before these settings existed reads with none of them set.
     let mut old = serde_json::to_value(&before).unwrap();
     for node in old["spine"].as_array_mut().unwrap() {
-        for key in ["placement", "crop", "colour", "speed", "fadeIn", "fadeOut", "dissolve"] {
+        for key in ["placement", "crop", "colour", "speed", "keyframes", "fadeIn", "fadeOut", "dissolve"] {
             node.as_object_mut().unwrap().remove(key);
         }
     }
@@ -321,6 +321,7 @@ fn documents_keep_how_a_node_is_placed_faded_and_dissolved() {
     node.colour = cutcraft_doc::Colour { exposure: 0.5, contrast: 1.25, saturation: 0.75, warmth: -0.25 };
     (node.fade_in, node.fade_out, node.dissolve) = (frames(2), frames(4), frames(2));
     node.speed = 2.0;
+    node.keyframes = vec![key(0, 0.0, 1.0), key(2, 0.25, 0.5)];
     let (name, wrote) = (node.name.clone(), node.clone());
     // FCPXML has nowhere to keep them, and says so.
     let mut report = Report::default();
@@ -341,6 +342,7 @@ fn documents_keep_how_a_node_is_placed_faded_and_dissolved() {
         assert_eq!((got.placement, got.crop, got.colour), (wrote.placement, wrote.crop, wrote.colour), "{document:?}");
         assert_eq!((got.fade_in, got.fade_out, got.dissolve), (wrote.fade_in, wrote.fade_out, wrote.dissolve), "{document:?}");
         assert_eq!((got.speed, got.duration), (wrote.speed, wrote.duration), "{document:?}");
+        assert_eq!(got.keyframes, wrote.keyframes, "{document:?}");
         // A document that asks for what no edit would allow is read without it.
         let bad = text.replace("0.125", "7.5");
         assert_ne!(bad, text);
@@ -382,4 +384,53 @@ fn a_faster_node_plays_the_same_media_in_less_time() {
     let mut titles = Sequence::new("Titles", Format::default());
     titles.apply(Edit::Append { node: Node::new("Words", Content::Title { text: "Hi".into() }, frames(24)) }, &media()).unwrap();
     assert_eq!(titles.apply(Edit::SetSpeed { id: titles.spine[0].id, speed: 2.0 }, &media()), Err(EditError::NotMedia));
+}
+
+fn key(frame: i64, x: f64, opacity: f64) -> cutcraft_doc::Keyframe {
+    cutcraft_doc::Keyframe { offset: frames(frame), placement: cutcraft_doc::Placement { x, ..Default::default() }, opacity }
+}
+
+#[test]
+fn a_picture_moves_between_its_keyframes_and_keeps_its_moves_when_cut() {
+    let mut sequence = three();
+    let b = id(&sequence, "B");
+    let before = sequence.clone();
+    assert_eq!(sequence.apply(Edit::SetKeyframe { id: b, keyframe: key(48, 0.0, 1.0) }, &media()), Err(EditError::BadTime));
+    assert_eq!(sequence.apply(Edit::SetKeyframe { id: b, keyframe: key(0, 0.0, 1.5) }, &media()), Err(EditError::BadValue));
+    assert_eq!(sequence.apply(Edit::RemoveKeyframe { id: b, offset: frames(0) }, &media()), Err(EditError::NothingToDo));
+    assert_eq!(sequence, before);
+    // From the left and half clear at frame 8 to the right and whole at frame 40.
+    for keyframe in [key(40, 0.5, 1.0), key(8, -0.5, 0.0)] {
+        sequence.apply(Edit::SetKeyframe { id: b, keyframe }, &media()).unwrap();
+    }
+    let pose = |sequence: &Sequence, id, frame: i64| {
+        let (placement, opacity) = sequence.node(id).unwrap().pose_at(frames(frame));
+        (placement.x, opacity)
+    };
+    assert_eq!(pose(&sequence, b, 0), (-0.5, 0.0), "it waits at the first keyframe");
+    assert_eq!(pose(&sequence, b, 24), (0.0, 0.5), "and is half way at the middle");
+    assert_eq!(pose(&sequence, b, 47), (0.5, 1.0), "and stays at the last");
+    // A keyframe put where one is takes its place.
+    sequence.apply(Edit::SetKeyframe { id: b, keyframe: key(8, -0.5, 0.0) }, &media()).unwrap_err();
+    assert_eq!(sequence.node(b).unwrap().keyframes.len(), 2);
+
+    // Cut in the middle, both halves show at each moment what the whole showed.
+    let whole = sequence.clone();
+    sequence.apply(Edit::Cut { at: frames(48 + 24), all: false }, &media()).unwrap();
+    let second = sequence.spine[2].id;
+    for frame in [0, 8, 16, 23] {
+        assert_eq!(pose(&sequence, b, frame), pose(&whole, b, frame), "frame {frame} of the first half");
+        assert_eq!(pose(&sequence, second, frame), pose(&whole, b, frame + 24), "frame {frame} of the second half");
+    }
+    // So does a node whose start is trimmed later.
+    let mut trimmed = whole.clone();
+    trimmed.apply(Edit::Trim { id: b, edge: Edge::Start, delta: frames(16) }, &media()).unwrap();
+    for frame in [0, 8, 31] {
+        assert_eq!(pose(&trimmed, b, frame), pose(&whole, b, frame + 16), "frame {frame} after the trim");
+    }
+    // At twice the speed the same moves take half as long.
+    let mut fast = whole.clone();
+    fast.apply(Edit::SetSpeed { id: b, speed: 2.0 }, &media()).unwrap();
+    assert_eq!(pose(&fast, b, 12), pose(&whole, b, 24));
+    sequence.apply(Edit::RemoveKeyframe { id: b, offset: frames(8) }, &media()).unwrap();
 }

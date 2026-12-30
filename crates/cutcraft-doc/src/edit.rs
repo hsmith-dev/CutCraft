@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use craft_time::Tick;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AssetId, Attached, Colour, Content, Crop, Marker, Node, NodeId, Place, Placement, SPEEDS, Sequence};
+use crate::model::{AssetId, Attached, Colour, Content, Crop, Keyframe, Marker, Node, NodeId, Place, Placement, SPEEDS, Sequence};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,6 +92,16 @@ pub enum Edit {
     SetOpacity {
         id: NodeId,
         opacity: f64,
+    },
+    /// Say where the node's picture is and how much it covers at one moment of the node. With two or more, the
+    /// picture moves between them. A keyframe already at that moment is replaced.
+    SetKeyframe {
+        id: NodeId,
+        keyframe: Keyframe,
+    },
+    RemoveKeyframe {
+        id: NodeId,
+        offset: Tick,
     },
     /// Play the node's media faster or slower. The node plays the same media, so its length changes.
     SetSpeed {
@@ -254,6 +264,8 @@ impl Sequence {
         right.attached = go.into_iter().map(|attached| Attached { offset: attached.offset - into, ..attached }).collect();
         let (keep, moved): (Vec<Marker>, Vec<Marker>) = std::mem::take(&mut left.markers).into_iter().partition(|marker| marker.offset < into);
         left.markers = keep;
+        // Each half goes on moving as the whole did: the first keeps the keyframes it was moving towards.
+        right.shift_keyframes(into);
         right.markers = moved.into_iter().map(|marker| Marker { offset: marker.offset - into, ..marker }).collect();
         self.spine.insert(index + 1, right);
         index + 1
@@ -366,6 +378,7 @@ impl Sequence {
                         right.node.id = right_id;
                         right.node.duration = left.node.duration - into;
                         right.offset = left.offset + into;
+                        right.node.shift_keyframes(into);
                         let played = left.node.source_of(into);
                         if let Content::Media { source_in, .. } = &mut right.node.content {
                             *source_in += played;
@@ -420,6 +433,7 @@ impl Sequence {
                         for attached in &mut node.attached {
                             attached.offset = (attached.offset - delta).max(Tick::ZERO);
                         }
+                        node.shift_keyframes(delta);
                         for marker in &mut node.markers {
                             marker.offset -= delta;
                         }
@@ -435,6 +449,7 @@ impl Sequence {
                         }
                         attached.offset += delta;
                         attached.node.duration -= delta;
+                        attached.node.shift_keyframes(delta);
                         let played = attached.node.source_of(delta);
                         if let Content::Media { source_in, .. } = &mut attached.node.content {
                             *source_in = (*source_in + played).max(Tick::ZERO);
@@ -471,6 +486,7 @@ impl Sequence {
                 self.spine[index].duration += delta;
                 let right = &mut self.spine[index + 1];
                 right.duration -= delta;
+                right.shift_keyframes(delta);
                 let played = right.source_of(delta);
                 if let Content::Media { source_in, .. } = &mut right.content {
                     *source_in = (*source_in + played).max(Tick::ZERO);
@@ -592,7 +608,14 @@ impl Sequence {
                 // The node plays the same media as before, in more time or in less.
                 let source = node.source_of(node.duration);
                 let duration = self.on_grid(Tick((source.0 as f64 / speed).round() as i64)).max(frame);
+                let rate = self.format.rate;
                 let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;
+                // The picture makes the same moves, in the node's new length.
+                let stretch = duration.0 as f64 / node.duration.0.max(1) as f64;
+                for keyframe in &mut node.keyframes {
+                    keyframe.offset = rate.snap_nearest(Tick((keyframe.offset.0 as f64 * stretch).round() as i64));
+                }
+                node.keyframes.dedup_by_key(|keyframe| keyframe.offset);
                 node.speed = speed;
                 node.duration = duration;
                 node.fade_in = node.fade_in.min(duration);
@@ -612,6 +635,31 @@ impl Sequence {
                 Content::Title { text: old } => *old = text,
                 _ => return Err(EditError::WrongPlace),
             },
+            Edit::SetKeyframe { id, keyframe } => {
+                let keyframe = Keyframe { offset: self.on_grid(keyframe.offset), ..keyframe };
+                let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;
+                if keyframe.offset < Tick::ZERO || keyframe.offset >= node.duration {
+                    return Err(EditError::BadTime);
+                }
+                if !keyframe.is_valid() {
+                    return Err(EditError::BadValue);
+                }
+                if node.keyframes.contains(&keyframe) {
+                    return Err(EditError::NothingToDo);
+                }
+                node.keyframes.retain(|other| other.offset != keyframe.offset);
+                node.keyframes.push(keyframe);
+                node.keyframes.sort_by_key(|keyframe| keyframe.offset);
+            }
+            Edit::RemoveKeyframe { id, offset } => {
+                let offset = self.on_grid(offset);
+                let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;
+                let before = node.keyframes.len();
+                node.keyframes.retain(|keyframe| keyframe.offset != offset);
+                if node.keyframes.len() == before {
+                    return Err(EditError::NothingToDo);
+                }
+            }
             Edit::AddMarker { id, offset, name } => {
                 let offset = self.on_grid(offset);
                 let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;

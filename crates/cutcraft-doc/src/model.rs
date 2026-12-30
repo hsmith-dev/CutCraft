@@ -87,6 +87,24 @@ pub enum Content {
     Title { text: String },
 }
 
+/// Where a node's picture is, and how much of what is under it shows, at one moment of the node. Between two
+/// keyframes the picture moves evenly from one to the other; before the first and after the last it stays.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Keyframe {
+    /// From the node's start.
+    pub offset: Tick,
+    pub placement: Placement,
+    /// 0 to 1.
+    pub opacity: f64,
+}
+
+impl Keyframe {
+    pub fn is_valid(&self) -> bool {
+        self.offset >= Tick::ZERO && self.placement.is_valid() && self.opacity.is_finite() && (0.0..=1.0).contains(&self.opacity)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Marker {
@@ -210,6 +228,10 @@ pub struct Node {
     pub dissolve: Tick,
     #[serde(default)]
     pub markers: Vec<Marker>,
+    /// The node's placement and opacity over time, earliest first. While there are any, they stand in place of
+    /// `placement` and `opacity`.
+    #[serde(default)]
+    pub keyframes: Vec<Keyframe>,
     /// Nodes that play with this one. Only spine nodes have any.
     #[serde(default)]
     pub attached: Vec<Attached>,
@@ -233,6 +255,41 @@ impl Node {
         if self.speed == 1.0 { source } else { Tick((source.0 as f64 / self.speed).floor() as i64) }
     }
 
+    /// Where the node's picture is and how much it covers, `offset` after the node's start.
+    pub fn pose_at(&self, offset: Tick) -> (Placement, f64) {
+        let (Some(first), Some(last)) = (self.keyframes.first(), self.keyframes.last()) else { return (self.placement, self.opacity) };
+        if offset <= first.offset {
+            return (first.placement, first.opacity);
+        }
+        let Some(pair) = self.keyframes.windows(2).find(|pair| offset < pair[1].offset) else { return (last.placement, last.opacity) };
+        let (from, to) = (&pair[0], &pair[1]);
+        let part = (offset - from.offset).0 as f64 / (to.offset - from.offset).0.max(1) as f64;
+        let between = |a: f64, b: f64| a + (b - a) * part;
+        let placement = Placement {
+            x: between(from.placement.x, to.placement.x),
+            y: between(from.placement.y, to.placement.y),
+            scale: between(from.placement.scale, to.placement.scale),
+            rotation: between(from.placement.rotation, to.placement.rotation),
+        };
+        (placement, between(from.opacity, to.opacity))
+    }
+
+    /// Moves the node's start `by` later within its keyframes (earlier, below zero), keeping what the picture does
+    /// at every moment that is left.
+    pub(crate) fn shift_keyframes(&mut self, by: Tick) {
+        if self.keyframes.is_empty() || by == Tick::ZERO {
+            return;
+        }
+        let (placement, opacity) = self.pose_at(by.max(Tick::ZERO));
+        for keyframe in &mut self.keyframes {
+            keyframe.offset -= by;
+        }
+        self.keyframes.retain(|keyframe| keyframe.offset >= Tick::ZERO);
+        if by > Tick::ZERO && self.keyframes.first().is_none_or(|first| first.offset > Tick::ZERO) {
+            self.keyframes.insert(0, Keyframe { offset: Tick::ZERO, placement, opacity });
+        }
+    }
+
     /// A node with the usual settings. Its id is 0 until the sequence takes it.
     pub fn new(name: impl Into<String>, content: Content, duration: Tick) -> Node {
         Node {
@@ -252,6 +309,7 @@ impl Node {
             fade_out: Tick::ZERO,
             dissolve: Tick::ZERO,
             markers: Vec::new(),
+            keyframes: Vec::new(),
             attached: Vec::new(),
         }
     }

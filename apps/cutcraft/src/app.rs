@@ -15,7 +15,7 @@ use craft::ui::shell::app::ShellApp;
 use craft_timeline::Report;
 use cutcraft_doc::interchange::{self, Document as TimelineDocument};
 use cutcraft_doc::{
-    Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Event, Format, Library, Node, NodeId, Sequence, SequenceRef, Tick, VideoInfo,
+    Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Event, Format, Keyframe, Library, Node, NodeId, Sequence, SequenceRef, Tick, VideoInfo,
 };
 use cutcraft_render::Renderer;
 use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -620,21 +620,51 @@ impl CutCraft {
         if ui.add(egui::Slider::new(&mut gain_db, -96.0..=24.0).text("Gain (dB)")).changed() {
             self.edit(Edit::SetGain { id, gain_db });
         }
-        let mut opacity = node.opacity;
-        if ui.add(egui::Slider::new(&mut opacity, 0.0..=1.0).text("Opacity")).changed() {
+        // With keyframes, the sliders show the picture at the playhead and change the keyframe there.
+        let offset = self.sequence().and_then(|sequence| Some(sequence.format.rate.snap(self.playhead) - sequence.start_of_node(id)?));
+        let inside = offset.filter(|offset| *offset >= Tick::ZERO && *offset < node.duration);
+        let keyed = !node.keyframes.is_empty();
+        let (mut placement, mut opacity) = node.pose_at(offset.unwrap_or(Tick::ZERO));
+        let was = (placement, opacity);
+        if ui.add(egui::Slider::new(&mut opacity, 0.0..=1.0).text("Opacity")).changed() && !keyed {
             self.edit(Edit::SetOpacity { id, opacity });
         }
         ui.separator();
         ui.label("Picture");
-        let mut placement = node.placement;
         let mut placed = false;
         placed |= ui.add(egui::Slider::new(&mut placement.x, -1.0..=1.0).text("Across")).changed();
         placed |= ui.add(egui::Slider::new(&mut placement.y, -1.0..=1.0).text("Down")).changed();
         placed |= ui.add(egui::Slider::new(&mut placement.scale, 0.05..=4.0).logarithmic(true).text("Size")).changed();
         placed |= ui.add(egui::Slider::new(&mut placement.rotation, -180.0..=180.0).text("Turn (°)")).changed();
-        if placed {
+        if placed && !keyed {
             self.edit(Edit::SetPlacement { id, placement });
         }
+        if keyed && was != (placement, opacity) {
+            match inside {
+                Some(offset) => self.edit(Edit::SetKeyframe { id, keyframe: Keyframe { offset, placement, opacity } }),
+                None => self.status = "Move the playhead onto the node to change its picture there.".into(),
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Reset picture").on_hover_text("Back to the middle, whole, with no keyframes").clicked() {
+                for keyframe in &node.keyframes {
+                    self.edit(Edit::RemoveKeyframe { id, offset: keyframe.offset });
+                }
+                self.edit(Edit::SetPlacement { id, placement: Default::default() });
+                self.edit(Edit::SetCrop { id, crop: Default::default() });
+            }
+            let add = ui.add_enabled(inside.is_some(), egui::Button::new("Add keyframe"));
+            let add = add.on_hover_text("Keeps the picture's place, size, angle and opacity at the playhead. Between keyframes the picture moves.");
+            if let (true, Some(offset)) = (add.clicked(), inside) {
+                self.edit(Edit::SetKeyframe { id, keyframe: Keyframe { offset, placement, opacity } });
+            }
+            for keyframe in &node.keyframes {
+                let remove = ui.small_button(format!("{:.2} s ✕", keyframe.offset.seconds())).on_hover_text("Remove this keyframe");
+                if remove.clicked() {
+                    self.edit(Edit::RemoveKeyframe { id, offset: keyframe.offset });
+                }
+            }
+        });
         let mut crop = node.crop;
         let mut cropped = false;
         cropped |= ui.add(egui::Slider::new(&mut crop.left, 0.0..=0.95).text("Crop left")).changed();
@@ -643,10 +673,6 @@ impl CutCraft {
         cropped |= ui.add(egui::Slider::new(&mut crop.bottom, 0.0..=0.95).text("Crop bottom")).changed();
         if cropped {
             self.edit(Edit::SetCrop { id, crop });
-        }
-        if ui.button("Reset picture").clicked() {
-            self.edit(Edit::SetPlacement { id, placement: Default::default() });
-            self.edit(Edit::SetCrop { id, crop: Default::default() });
         }
         ui.separator();
         ui.label("In and out");
@@ -982,6 +1008,13 @@ impl CutCraft {
                     FontId::proportional(12.0),
                     text,
                 );
+                // A keyframe is a small diamond where it is in the node.
+                for keyframe in node.keyframes.iter().filter(|keyframe| keyframe.offset < node.duration) {
+                    let x = body.left() + body.width() * (keyframe.offset.0 as f32 / node.duration.0.max(1) as f32);
+                    let (centre, half) = (pos2(x, body.bottom() - 6.0), 3.5);
+                    let corners = vec![centre + vec2(0.0, -half), centre + vec2(half, 0.0), centre + vec2(0.0, half), centre + vec2(-half, 0.0)];
+                    painter.add(egui::Shape::convex_polygon(corners, text, Stroke::NONE));
+                }
                 if placed.lane == 0 && node.dissolve > Tick::ZERO && placed.start > Tick::ZERO {
                     // A dissolve is a slope across the cut, as long as it lasts.
                     let half = Tick(node.dissolve.0 / 2);
@@ -1403,5 +1436,29 @@ mod tests {
         assert_eq!(frame.width, 320);
         assert!(frame.rgba.iter().any(|value| *value > 0), "the title is in it");
         assert!(viewer.coming.is_none());
+    }
+
+    /// A keyframe is added at the playhead with a button, and shows in the inspector with a way to remove it.
+    #[test]
+    fn a_keyframe_is_added_at_the_playhead_and_removed() {
+        let mut app = CutCraft::open(None);
+        let second = Tick::from_seconds_f64(1.0);
+        app.edit(Edit::Append { node: Node::new("Words", Content::Title { text: "Hello".into() }, second + second) });
+        app.node = app.sequence().map(|sequence| sequence.spine[0].id);
+        app.playhead = Tick::from_seconds_f64(0.5);
+        let context = egui::Context::default();
+        let keyframes = |app: &CutCraft| app.sequence().unwrap().spine[0].keyframes.clone();
+        let click = |app: &mut CutCraft, text: &str| {
+            let at = name_at(app, &context, text) + vec2(4.0, 0.0);
+            drag(app, &context, at, at);
+        };
+        click(&mut app, "Add keyframe");
+        assert_eq!(keyframes(&app).iter().map(|keyframe| keyframe.offset).collect::<Vec<_>>(), [app.playhead], "{}", app.status);
+        click(&mut app, "0.50 s ✕");
+        assert!(keyframes(&app).is_empty(), "{}", app.status);
+        // Off the node there is no moment of it to keep.
+        app.playhead = second + second + second;
+        click(&mut app, "Add keyframe");
+        assert!(keyframes(&app).is_empty());
     }
 }

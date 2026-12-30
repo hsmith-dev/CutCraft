@@ -293,3 +293,27 @@ fn a_faster_node_shows_later_media_sooner() {
     let (left, right) = halves(&fast);
     assert!(right > left, "twice as fast, the second second has come: {left}, {right}");
 }
+
+#[test]
+fn a_title_with_keyframes_crosses_the_frame() {
+    let event = Event::new("Event");
+    let mut cut = sequence(320, 180);
+    let second = Tick::from_seconds_f64(1.0);
+    cut.apply(Edit::Append { node: Node::new("Words", Content::Title { text: "Hi".into() }, second) }, &MediaLengths::new()).unwrap();
+    let id = cut.spine[0].id;
+    let last = Tick::from_seconds_f64(0.75);
+    for (offset, x, opacity) in [(Tick::ZERO, -0.25, 1.0), (last, 0.25, 0.5)] {
+        let keyframe = cutcraft_doc::Keyframe { offset, placement: Placement { x, ..Placement::default() }, opacity };
+        cut.apply(Edit::SetKeyframe { id, keyframe }, &MediaLengths::new()).unwrap();
+    }
+    let mut renderer = Renderer::new();
+    let start = renderer.frame(&event, &cut, Tick::ZERO);
+    let (left, right) = halves(&start);
+    assert!(left > 0 && right == 0, "it starts on the left: {left}, {right}");
+    let end = renderer.frame(&event, &cut, last);
+    let (left, right) = halves(&end);
+    assert!(right > 0 && left == 0, "and ends on the right: {left}, {right}");
+    assert!(light(&end.rgba) < light(&start.rgba), "half as clear");
+    let (left, right) = halves(&renderer.frame(&event, &cut, Tick::from_seconds_f64(0.375)));
+    assert!(left > 0 && right > 0, "and is in the middle between: {left}, {right}");
+}

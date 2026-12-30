@@ -263,6 +263,8 @@ fn run(cli: Cli) -> Result<(), String> {
                 Edit::SetCrop { id, crop: cutcraft_doc::Crop { left: 0.1, top: 0.0, right: 0.1, bottom: 0.0 } },
                 Edit::SetColour { id, colour: cutcraft_doc::Colour { exposure: 0.5, contrast: 1.1, saturation: 0.9, warmth: 0.2 } },
                 Edit::SetSpeed { id, speed: 2.0 },
+                Edit::SetKeyframe { id, keyframe: cutcraft_doc::Keyframe { offset: Tick::ZERO, placement: Default::default(), opacity: 1.0 } },
+                Edit::RemoveKeyframe { id, offset: Tick::ZERO },
                 Edit::SetFades { id, fade_in: second, fade_out: Tick::ZERO },
                 Edit::SetDissolve { id, duration: second },
                 Edit::SetRole { id, role: "dialogue".into() },

@@ -26,7 +26,8 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Playback | Pictures layered from the spine up by opacity, each scaled to fit the sequence's frame | Built (`cutcraft-render`) |
 | Picture | Opacity | Built |
 | Picture | Placement in the frame, size, turn and crop per node | Built: in frames, exports, the window's inspector and edits. Not kept by FCPXML (reported); kept by OpenTimelineIO |
-| Picture | Settings that change over time (keyframes) | Not started |
+| Picture | Keyframes for a node's place, size, angle and opacity | Done, moving evenly between keyframes; they survive cuts, trims and speed changes. FCPXML does not keep them |
+| Picture | Keyframes for crop and colour, easing, and paths that curve | Not started |
 | Picture | Dissolve between neighbours on the spine, centred on the cut, picture and sound; fade in and out per node | Built. The picture coming in is laid over the one going out, so a see-through picture coming in does not fade the other away. Other transitions: not started. Transitions in imported documents are dropped, with a note |
 | Picture | Exposure, contrast, saturation and warmth of a node | Done, on 8-bit pictures taken as sRGB; FCPXML does not keep them |
 | Picture | Colour wheels and curves, scopes, looks, colour management | Not started (`craft-scopes`, `craft-cms`) |

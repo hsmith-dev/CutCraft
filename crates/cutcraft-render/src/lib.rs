@@ -220,7 +220,8 @@ impl Renderer {
         playing.sort_by_key(|(span, _)| span.lane);
         for (span, level) in playing {
             let node = span.node;
-            let look = Look { placement: node.placement, crop: node.crop, colour: node.colour, opacity: node.opacity * level };
+            let (placement, opacity) = node.pose_at(time - span.start);
+            let look = Look { placement, crop: node.crop, colour: node.colour, opacity: opacity * level };
             match &node.content {
                 Content::Gap => {}
                 Content::Title { text } => {
