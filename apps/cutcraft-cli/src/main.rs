@@ -63,6 +63,16 @@ enum Command {
         #[arg(long)]
         keywords: Option<String>,
     },
+    /// Point media at another file: one found again after it was moved, or a better copy of the same thing.
+    Relink {
+        library: PathBuf,
+        /// The media's number, as `info` prints it.
+        media: u64,
+        /// The file the media is now.
+        file: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        event: usize,
+    },
     /// Group media as angles of one moment, such as several cameras' takes of it, and print the group's number. A
     /// node on the group shows one angle and can be switched to another with the `setAngle` edit.
     Group {
@@ -250,6 +260,14 @@ fn sort(event: &mut Event, media: u64, rating: Option<&str>, keywords: Option<&s
     Ok(event.asset(id).map(sorted).unwrap_or_default())
 }
 
+/// Points media at `file`, and says what it is now.
+fn relink(event: &mut Event, media: u64, file: &Path) -> Result<String, String> {
+    let (duration, video, audio) = facts(file)?;
+    let Some(path) = file.to_str().map(str::to_string) else { return Err("the file's path is not text".into()) };
+    event.relink(cutcraft_doc::AssetId(media), path, duration, video, audio)?;
+    Ok(format!("media {media} is {} ({:.2} s)", file.display(), duration.seconds()))
+}
+
 /// How a piece of media is marked, in a few words.
 fn sorted(asset: &Asset) -> String {
     let rating = match asset.rating {
@@ -425,6 +443,12 @@ fn run(cli: Cli) -> Result<(), String> {
             let mut loaded = read(&library)?;
             let Some(into) = loaded.events.get_mut(event) else { return Err(format!("the library has no event {event}")) };
             println!("{}", sort(into, media, rating.as_deref(), keywords.as_deref())?);
+            write(&library, &loaded)
+        }
+        Command::Relink { library, media, file, event } => {
+            let mut loaded = read(&library)?;
+            let Some(into) = loaded.events.get_mut(event) else { return Err(format!("the library has no event {event}")) };
+            println!("{}", relink(into, media, &file)?);
             write(&library, &loaded)
         }
         Command::Group { library, name, media, offsets, event } => {

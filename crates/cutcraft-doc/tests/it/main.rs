@@ -183,6 +183,30 @@ fn library() -> Library {
 }
 
 #[test]
+fn media_is_pointed_at_another_file_only_if_the_file_can_stand_in_for_it() {
+    let mut library = library();
+    let event = &mut library.events[0];
+    // The sequence plays the media up to its 324th frame, where the attached node ends.
+    assert_eq!(event.used_of(A), frames(324));
+    let before = event.assets[0].clone();
+    let (video, audio) = (before.video, before.audio);
+    assert!(event.relink(A, "/found/short.mov".into(), frames(323), video, audio).is_err(), "too short for what plays");
+    assert!(event.relink(A, "/found/silent.mov".into(), frames(1000), video, None).is_err(), "the sound would be gone");
+    assert!(event.relink(A, "/found/blind.wav".into(), frames(1000), None, audio).is_err(), "the picture would be gone");
+    assert!(event.relink(AssetId(99), "/found/take1.mov".into(), frames(1000), video, audio).is_err());
+    assert_eq!(event.assets[0], before, "what is refused changes nothing");
+    // A shorter copy that still holds all that plays is taken, and the sequences are as they were.
+    let sequences = event.sequences.clone();
+    event.relink(A, "/found/take1.mov".into(), frames(324), video, audio).unwrap();
+    assert_eq!((event.assets[0].path.as_deref(), event.assets[0].duration), (Some("/found/take1.mov"), frames(324)));
+    assert_eq!(event.sequences, sequences);
+    // A group of angles has no file of its own.
+    let id = library.take_asset_id();
+    let group = library.events[0].group_media(id, "Scene", vec![cutcraft_doc::Angle { asset: A, offset: Tick::ZERO }]).unwrap();
+    assert!(library.events[0].relink(group, "/found/take1.mov".into(), frames(1000), video, audio).is_err());
+}
+
+#[test]
 fn undo_and_redo_restore_the_library() {
     let mut document = Document::new(library());
     let at = SequenceRef::default();

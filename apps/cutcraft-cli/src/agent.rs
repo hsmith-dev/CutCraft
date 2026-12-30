@@ -130,6 +130,14 @@ impl Agent {
                 self.keep(args, &library)?;
                 text(format!("media {media}: {said}"))
             }
+            "relink_media" => {
+                let (_, mut library) = self.library(args)?;
+                let Some(media) = args["media"].as_u64() else { return Err("`media` must be the media's number".into()) };
+                let file = self.path(args, "file", Access::Read)?;
+                let said = super::relink(event_mut(&mut library, args)?, media, &file)?;
+                self.keep(args, &library)?;
+                text(said)
+            }
             "group_media" => {
                 let (_, mut library) = self.library(args)?;
                 let numbers = |key: &str| args[key].as_array().map(|list| list.iter().map(Value::as_f64).collect::<Option<Vec<f64>>>());
@@ -350,6 +358,22 @@ impl Tools for Agent {
                 Effect::Files,
             ),
             tool(
+                "relink_media",
+                "Point media at another file",
+                "Point media at another file: one found again after it was moved, or a better copy of the same thing. Refused when the file \
+                 is shorter than what the sequences play of the media, or lacks the picture or sound the media had.",
+                object(
+                    json!({
+                        "library": library(),
+                        "media": {"type": "integer", "minimum": 0, "description": "The media's number, from `library_info`"},
+                        "file": string("The media file"),
+                        "event": place("event"),
+                    }),
+                    &["library", "media", "file"],
+                ),
+                Effect::Files,
+            ),
+            tool(
                 "group_media",
                 "Group media as angles",
                 "Group media as angles of one moment, such as several cameras' takes of it. A node on the group shows one angle, and the \
@@ -540,6 +564,9 @@ mod tests {
         assert!(call("sort_media", json!({"library": library, "media": id.0, "rating": "splendid"})).0);
         assert!(call("sort_media", json!({"library": library, "media": 999, "rating": "favourite"})).0);
         assert!(call("sort_media", json!({"library": library, "media": id.0})).0);
+        // Media is not pointed at a file outside the roots, nor at one that is not there.
+        assert!(call("relink_media", json!({"library": library, "media": id.0, "file": secret.to_str().unwrap()})).0);
+        assert!(call("relink_media", json!({"library": library, "media": id.0, "file": inside.join("gone.mp4").to_str().unwrap()})).0);
         // Media is grouped as angles by its numbers; a group of media there is not is refused.
         let (failed, text, _) = call("group_media", json!({"library": library, "name": "Scene", "media": [id.0, id.0], "offsets": [0, 0.5]}));
         assert!(!failed && text.starts_with("media "), "{text}");

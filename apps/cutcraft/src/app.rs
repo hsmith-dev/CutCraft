@@ -94,6 +94,8 @@ enum Choice {
     Movie,
     /// Where to write the frame at the playhead as a picture.
     Still,
+    /// The file the chosen media is now.
+    Relink,
 }
 
 /// `path` with `extension` added when it has none of `known`.
@@ -464,6 +466,7 @@ impl CutCraft {
                                 self.export_movie();
                             }
                             Choice::Still => self.write_still(&ending_in(&path, &["png"], "png")),
+                            Choice::Relink => self.relink(&path),
                         }
                     }
                 }
@@ -795,6 +798,32 @@ impl CutCraft {
         });
     }
 
+    /// Points the chosen media at the file at `path`, if that file can stand in for it.
+    fn relink(&mut self, path: &std::path::Path) {
+        let (Some(id), event) = (self.asset, self.at.event) else {
+            self.status = "Choose the media on the shelf first.".into();
+            return;
+        };
+        let facts = match cutcraft_media::probe(path) {
+            Ok(facts) => facts,
+            Err(error) => {
+                self.status = format!("{}: {error}", path.display());
+                return;
+            }
+        };
+        let video = facts.picture.map(|(width, height, rate)| VideoInfo { width, height, rate });
+        let audio = facts.sound.map(|(sample_rate, channels)| AudioInfo { sample_rate, channels });
+        let file = path.display().to_string();
+        let done = self.document.change(|library| match library.events.get_mut(event) {
+            Some(event) => event.relink(id, file.clone(), facts.duration, video, audio),
+            None => Err("Select an event first.".to_string()),
+        });
+        self.status = match done {
+            Ok(()) => format!("The media is now {file}"),
+            Err(why) => format!("Not changed: {why}"),
+        };
+    }
+
     /// Groups the media picked on the shelf as angles, each from its start, and chooses the group.
     fn group(&mut self, event: usize) {
         let angles: Vec<Angle> = self.grouping.iter().map(|asset| Angle { asset: *asset, offset: Tick::ZERO }).collect();
@@ -881,8 +910,20 @@ impl CutCraft {
                             Rating::Rejected => format!("✕ {kind}"),
                         };
                         let length = lengths.get(&asset.id).copied().unwrap_or(asset.duration).seconds();
-                        if ui.selectable_label(chosen, format!("{kind} {}  {length:.1} s", asset.name)).clicked() {
+                        // Media of its own, not a sequence or a group, that has no file yet: said in words, not by colour.
+                        let of_a_file = asset.sequence.is_none() && asset.angles.is_empty();
+                        let no_file = if of_a_file && asset.path.is_none() { "  (no file)" } else { "" };
+                        if ui.selectable_label(chosen, format!("{kind} {}  {length:.1} s{no_file}", asset.name)).clicked() {
                             self.asset = Some(asset.id);
+                        }
+                        if chosen && of_a_file {
+                            let find = ui.small_button("Find file…").on_hover_text(match &asset.path {
+                                Some(path) => format!("Now {path}. Choose the file this media is now: one that was moved, or a better copy"),
+                                None => "Choose the file this media is".to_string(),
+                            });
+                            if find.clicked() {
+                                self.choosers.ask(FileDialog::open().title("Find the media's file").filter("Media", &MEDIA_FILES), Choice::Relink);
+                            }
                         }
                         if chosen {
                             ui.horizontal(|ui| {
@@ -2326,6 +2367,37 @@ mod tests {
         app.running = true;
         frame(&mut app, &context, Vec::new());
         assert_eq!(app.skim, None);
+    }
+
+    /// Media read from a list has no file; given one through the chooser, it plays that file, and a file that
+    /// cannot stand in for it is refused with the reason.
+    #[test]
+    fn media_without_a_file_is_given_one_through_the_chooser() {
+        let mut app = CutCraft::open(None);
+        let context = egui::Context::default();
+        let list = "TITLE: Cut\n001  TAPE1    V     C        00:00:00:00 00:00:01:00 01:00:00:00 01:00:01:00\n";
+        let read = app.document.change(|library| {
+            let mut report = craft_timeline::Report::default();
+            let event = cutcraft_doc::interchange::read(list, cutcraft_doc::interchange::Document::Edl, "Read", library, &mut report);
+            event.map(|event| library.events.push(event))
+        });
+        assert!(read.is_ok());
+        app.at = SequenceRef { event: app.document.library().events.len() - 1, sequence: 0 };
+        let media = |app: &CutCraft| app.document.library().events[app.at.event].assets[0].clone();
+        app.asset = Some(media(&app).id);
+        assert!(written(&mut app, &context).iter().any(|(_, text)| text.contains("TAPE1") && text.contains("(no file)")));
+        // The tone has no picture, and the media has one.
+        for (file, taken) in [(made::tone(), false), (made::movie(), true)] {
+            let chosen = file.clone();
+            app.choosers.set_override(Some(Box::new(move |_| Answer::Paths(vec![chosen.clone()]))));
+            app.choosers.ask(FileDialog::open(), Choice::Relink);
+            frame(&mut app, &context, Vec::new());
+            frame(&mut app, &context, Vec::new());
+            assert_eq!(media(&app).path.is_some(), taken, "{}", app.status);
+            assert_eq!(app.status.starts_with("Not changed"), !taken, "{}", app.status);
+        }
+        assert_eq!(media(&app).path, Some(made::movie().display().to_string()));
+        assert!(!written(&mut app, &context).iter().any(|(_, text)| text.contains("(no file)")));
     }
 
     /// A node of a movie in the sequence view gets its small picture and the shape of its sound, without being asked.

@@ -964,6 +964,51 @@ impl Event {
         true
     }
 
+    /// How far into the file of media `id` the event's sequences play, by the nodes on it and on groups it is an
+    /// angle of.
+    pub fn used_of(&self, id: AssetId) -> Tick {
+        let mut used = Tick::ZERO;
+        for sequence in &self.sequences {
+            let frame = sequence.format.rate.frame_duration();
+            for placed in sequence.placed() {
+                let node = placed.node;
+                let Content::Media { asset, source_in } = node.content else { continue };
+                for angle in [Some(node.angle), node.sound_angle].into_iter().flatten() {
+                    if let Some((media, later)) = self.played(asset, angle)
+                        && media.id == id
+                    {
+                        used = used.max(later + source_in + if node.held { frame } else { node.source_of(node.duration) });
+                    }
+                }
+            }
+        }
+        used
+    }
+
+    /// Points media at another file: one found again after it was moved, or a better copy of the same thing.
+    /// `duration`, `video` and `audio` are what that file holds. Refused, with the reason, when the file could not
+    /// stand in for the media: shorter than what the sequences play of it, or without the picture or sound it had.
+    pub fn relink(&mut self, id: AssetId, path: String, duration: Tick, video: Option<VideoInfo>, audio: Option<AudioInfo>) -> Result<(), String> {
+        let used = self.used_of(id);
+        let Some(asset) = self.assets.iter_mut().find(|asset| asset.id == id) else { return Err(format!("the event has no media {}", id.0)) };
+        if asset.sequence.is_some() || !asset.angles.is_empty() {
+            return Err(format!("\"{}\" is a sequence or a group of angles, and has no file of its own", asset.name));
+        }
+        if duration < used {
+            return Err(format!("the file is {:.2} s long, and {:.2} s of \"{}\" is used", duration.seconds(), used.seconds(), asset.name));
+        }
+        for (had, has, what) in [(asset.video.is_some(), video.is_some(), "picture"), (asset.audio.is_some(), audio.is_some(), "sound")] {
+            if had && !has {
+                return Err(format!("\"{}\" has a {what}, and the file has none", asset.name));
+            }
+        }
+        asset.path = Some(path);
+        asset.duration = duration;
+        asset.video = video;
+        asset.audio = audio;
+        Ok(())
+    }
+
     /// Media that is the sequence at `index`, made if the event has none yet. `None` if there is no such sequence.
     pub fn media_of_sequence(&mut self, index: usize, id: AssetId) -> Option<AssetId> {
         if let Some(asset) = self.assets.iter().find(|asset| asset.sequence == Some(index)) {
