@@ -137,7 +137,7 @@ fn track_item(project: &mut Project, item: ItemId, kind: TrackKind, node: &Node,
         duration: node.duration,
         source_in,
         speed: node.speed,
-        reverse: false,
+        reverse: node.backwards,
         enabled: node.enabled,
         link,
         group: None,
@@ -342,8 +342,8 @@ fn node_of(project: &Project, clip: &TrackItem, assets: &BTreeMap<ItemId, AssetI
             }
         },
     };
-    if clip.speed != 1.0 || clip.reverse || clip.frame_hold.is_some() {
-        report.warn(format!("the speed change of \"{}\" was not kept", clip.name));
+    if clip.frame_hold.is_some() {
+        report.warn(format!("\"{}\" holds one frame, which CutCraft does not do yet: it plays on", clip.name));
     }
     let mut node = Node::new(clip.name.clone(), content, clip.duration);
     node.enabled = clip.enabled;
@@ -358,9 +358,7 @@ fn node_of(project: &Project, clip: &TrackItem, assets: &BTreeMap<ItemId, AssetI
     } else if clip.speed != 1.0 {
         report.warn(format!("\"{}\" plays at a speed CutCraft does not have, and plays at its own speed instead", node.name));
     }
-    if clip.reverse {
-        report.warn(format!("\"{}\" plays backwards, which CutCraft does not do yet: it plays forwards", node.name));
-    }
+    node.backwards = clip.reverse && matches!(node.content, Content::Media { .. });
     node.colour = extra.colour.filter(Colour::is_valid).unwrap_or_default();
     node.keyframes = extra.keyframes.into_iter().filter(Keyframe::is_valid).collect();
     node.keyframes.sort_by_key(|keyframe| keyframe.offset);

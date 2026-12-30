@@ -486,3 +486,47 @@ fn a_movie_can_be_a_part_of_the_sequence_smaller_and_closer_or_looser() {
     let nothing = Delivery { from: Tick::from_seconds_f64(5.0), ..Delivery::default() };
     assert_eq!(export_as(&event, &cut, &out("nothing.mp4"), nothing, |_, _| true), Err(ExportError::Empty));
 }
+
+#[test]
+fn a_node_playing_backwards_shows_and_sounds_its_end_first() {
+    // The movie's letters are on the left for its first second and on the right after it.
+    let (mut event, mut cut) = with_movie();
+    let id = cut.spine[0].id;
+    let media: MediaLengths = [(AssetId(1), event.assets[0].duration)].into_iter().collect();
+    cut.apply(Edit::Trim { id, edge: cutcraft_doc::Edge::End, delta: Tick::from_seconds_f64(60.0) }, &media).unwrap();
+    let (early, late) = (Tick::from_seconds_f64(0.25), cut.duration() - Tick::from_seconds_f64(0.25));
+    let mut renderer = Renderer::new();
+    let forwards = (renderer.frame(&event, &cut, Tick::ZERO), renderer.frame(&event, &cut, cut.duration() - Tick(1)));
+    cut.apply(Edit::SetBackwards { id, backwards: true }, &media).unwrap();
+    let (left, right) = halves(&renderer.frame(&event, &cut, early));
+    assert!(right > left, "it starts on the movie's end: {left}, {right}");
+    let (left, right) = halves(&renderer.frame(&event, &cut, late));
+    assert!(left > right, "and ends on the movie's start: {left}, {right}");
+    // Its first frame is the last one it showed forwards, and its last the first.
+    let first = renderer.frame(&event, &cut, Tick::ZERO);
+    assert!(first.notes.is_empty(), "{:?}", first.notes);
+    assert!(first.rgba == forwards.1.rgba && renderer.frame(&event, &cut, cut.duration() - Tick(1)).rgba == forwards.0.rgba);
+
+    // A sequence with a tone and then silence, played backwards inside another, is silent first.
+    let path = PathBuf::from(event.assets[0].path.clone().unwrap());
+    event.assets[0].audio = probe(&path).unwrap().sound.map(|(sample_rate, channels)| AudioInfo { sample_rate, channels });
+    let second = Tick::from_seconds_f64(1.0);
+    let (_, mut inside) = with_movie();
+    inside.apply(Edit::Append { node: Node::gap(second) }, &media).unwrap();
+    event.sequences.push(inside);
+    let nested = event.media_of_sequence(0, AssetId(2)).unwrap();
+    let mut outer = sequence(320, 180);
+    let node = Node::new("Inside", Content::Media { asset: nested, source_in: Tick::ZERO }, second + second);
+    outer.apply(Edit::Append { node }, &event.media_lengths()).unwrap();
+    let halves_heard = |renderer: &mut Renderer, outer: &Sequence| {
+        let (first, last) = (renderer.mix(&event, outer, 0, 40_000), renderer.mix(&event, outer, 56_000, 40_000));
+        assert!(first.notes.is_empty() && last.notes.is_empty(), "{:?} {:?}", first.notes, last.notes);
+        (loudness(&first.left), loudness(&last.left))
+    };
+    let (first, last) = halves_heard(&mut renderer, &outer);
+    assert!(first > 0.0 && last == 0.0, "forwards: {first}, {last}");
+    let id = outer.spine[0].id;
+    outer.apply(Edit::SetBackwards { id, backwards: true }, &event.media_lengths()).unwrap();
+    let (first, last) = halves_heard(&mut renderer, &outer);
+    assert!(first == 0.0 && last > 0.0, "backwards: {first}, {last}");
+}

@@ -115,6 +115,11 @@ pub enum Edit {
         id: NodeId,
         smooth: bool,
     },
+    /// Whether a node plays its media backwards: the same media in the same time, from its end to its start.
+    SetBackwards {
+        id: NodeId,
+        backwards: bool,
+    },
     /// Give a node another take: something else it could show in the same place. The node goes on showing what it did.
     AddTake {
         id: NodeId,
@@ -304,10 +309,8 @@ impl Sequence {
         right.id = right_id;
         right.duration = left.duration - into;
         left.duration = into;
-        let played = left.source_of(into);
-        if let Content::Media { source_in, .. } = &mut right.content {
-            *source_in += played;
-        }
+        start_moves(&mut right, into);
+        end_moves(left, -right.duration);
         let (stay, go): (Vec<Attached>, Vec<Attached>) = std::mem::take(&mut left.attached).into_iter().partition(|attached| attached.offset < into);
         left.attached = stay;
         right.attached = go.into_iter().map(|attached| Attached { offset: attached.offset - into, ..attached }).collect();
@@ -332,6 +335,14 @@ impl Sequence {
         let Content::Media { asset, source_in } = &node.content else { return None };
         let length = media.get(asset).copied()?;
         Some((*source_in, (length - *source_in - node.source_of(node.duration)).max(Tick::ZERO)))
+    }
+
+    /// How much media a node could play before its start and after its end, in the media's own time: `None` where
+    /// nothing limits it. A node playing backwards has the end of its media before its start.
+    fn play_room(node: &Node, media: &MediaLengths) -> (Option<Tick>, Option<Tick>) {
+        let Content::Media { source_in, .. } = &node.content else { return (None, None) };
+        let (before, after) = (Some(*source_in), Self::media_room(node, media).map(|(_, tail)| tail));
+        if node.backwards { (after, before) } else { (before, after) }
     }
 
     /// How long `node` takes to play `source` of its media, in whole frames.
@@ -428,10 +439,8 @@ impl Sequence {
                         right.node.duration = left.node.duration - into;
                         right.offset = left.offset + into;
                         right.node.shift_keyframes(into);
-                        let played = left.node.source_of(into);
-                        if let Content::Media { source_in, .. } = &mut right.node.content {
-                            *source_in += played;
-                        }
+                        start_moves(&mut right.node, into);
+                        end_moves(&mut left.node, -right.node.duration);
                         left.node.duration = into;
                         self.spine[parent].attached.push(right);
                         changed = true;
@@ -451,19 +460,15 @@ impl Sequence {
                 let delta = self.on_grid(delta);
                 let frame = self.frame();
                 let node = self.node(id).ok_or(EditError::NoSuchNode(id))?;
-                let room = Self::media_room(node, media);
+                let (head, tail) = Self::play_room(node, media);
                 // How far the edge may go: not past the other edge less a frame, and not past the media.
                 let delta = match edge {
                     Edge::Start => {
-                        let earliest = match (&node.content, room) {
-                            (Content::Media { source_in, .. }, None) => -self.frames_of(node, *source_in),
-                            (_, Some((head, _))) => -self.frames_of(node, head),
-                            _ => Tick(i64::MIN / 4),
-                        };
+                        let earliest = head.map_or(Tick(i64::MIN / 4), |head| -self.frames_of(node, head));
                         delta.clamp(earliest.min(Tick::ZERO), node.duration - frame)
                     }
                     Edge::End => {
-                        let latest = room.map_or(Tick(i64::MAX / 4), |(_, tail)| self.frames_of(node, tail));
+                        let latest = tail.map_or(Tick(i64::MAX / 4), |tail| self.frames_of(node, tail));
                         delta.clamp(frame - node.duration, latest)
                     }
                 };
@@ -475,10 +480,7 @@ impl Sequence {
                     (Place::Spine { index }, Edge::Start) => {
                         let node = &mut self.spine[index];
                         node.duration -= delta;
-                        let played = node.source_of(delta);
-                        if let Content::Media { source_in, .. } = &mut node.content {
-                            *source_in = (*source_in + played).max(Tick::ZERO);
-                        }
+                        start_moves(node, delta);
                         for attached in &mut node.attached {
                             attached.offset = (attached.offset - delta).max(Tick::ZERO);
                         }
@@ -488,7 +490,10 @@ impl Sequence {
                         }
                         node.markers.retain(|marker| marker.offset >= Tick::ZERO);
                     }
-                    (Place::Spine { index }, Edge::End) => self.spine[index].duration += delta,
+                    (Place::Spine { index }, Edge::End) => {
+                        self.spine[index].duration += delta;
+                        end_moves(&mut self.spine[index], delta);
+                    }
                     (Place::Attached { parent, index }, Edge::Start) => {
                         // An attached node's start may not go before its parent's.
                         let attached = &mut self.spine[parent].attached[index];
@@ -499,12 +504,13 @@ impl Sequence {
                         attached.offset += delta;
                         attached.node.duration -= delta;
                         attached.node.shift_keyframes(delta);
-                        let played = attached.node.source_of(delta);
-                        if let Content::Media { source_in, .. } = &mut attached.node.content {
-                            *source_in = (*source_in + played).max(Tick::ZERO);
-                        }
+                        start_moves(&mut attached.node, delta);
                     }
-                    (Place::Attached { parent, index }, Edge::End) => self.spine[parent].attached[index].node.duration += delta,
+                    (Place::Attached { parent, index }, Edge::End) => {
+                        let node = &mut self.spine[parent].attached[index].node;
+                        node.duration += delta;
+                        end_moves(node, delta);
+                    }
                 }
             }
             Edit::Roll { id, delta } => {
@@ -517,13 +523,11 @@ impl Sequence {
                 let (left, right) = (&self.spine[index], &self.spine[index + 1]);
                 let mut low = frame - left.duration;
                 let mut high = right.duration - frame;
-                if let Some((_, tail)) = Self::media_room(left, media) {
+                if let (_, Some(tail)) = Self::play_room(left, media) {
                     high = high.min(self.frames_of(left, tail));
                 }
-                match (&right.content, Self::media_room(right, media)) {
-                    (_, Some((head, _))) => low = low.max(-self.frames_of(right, head)),
-                    (Content::Media { source_in, .. }, None) => low = low.max(-self.frames_of(right, *source_in)),
-                    _ => {}
+                if let (Some(head), _) = Self::play_room(right, media) {
+                    low = low.max(-self.frames_of(right, head));
                 }
                 if low > high {
                     return Err(EditError::NothingToDo);
@@ -533,13 +537,11 @@ impl Sequence {
                     return Err(EditError::NothingToDo);
                 }
                 self.spine[index].duration += delta;
+                end_moves(&mut self.spine[index], delta);
                 let right = &mut self.spine[index + 1];
                 right.duration -= delta;
                 right.shift_keyframes(delta);
-                let played = right.source_of(delta);
-                if let Content::Media { source_in, .. } = &mut right.content {
-                    *source_in = (*source_in + played).max(Tick::ZERO);
-                }
+                start_moves(right, delta);
                 for attached in &mut right.attached {
                     attached.offset = (attached.offset - delta).max(Tick::ZERO);
                 }
@@ -632,12 +634,9 @@ impl Sequence {
                     return Err(EditError::BadValue);
                 }
                 // The node going out plays on past the cut, and the one coming in starts before it.
-                if let Content::Media { asset, source_in } = &before.content
-                    && media.get(asset).is_some_and(|length| *source_in + before.source_of(before.duration + half) > *length)
+                if Self::play_room(before, media).1.is_some_and(|tail| tail < before.source_of(half))
+                    || Self::play_room(node, media).0.is_some_and(|head| head < node.source_of(half))
                 {
-                    return Err(EditError::NoSpare);
-                }
-                if matches!(&node.content, Content::Media { source_in, .. } if *source_in < node.source_of(half)) {
                     return Err(EditError::NoSpare);
                 }
                 self.spine[index].dissolve = half + half;
@@ -789,6 +788,16 @@ impl Sequence {
                     return Err(EditError::NothingToDo);
                 }
             }
+            Edit::SetBackwards { id, backwards } => {
+                let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;
+                if !matches!(node.content, Content::Media { .. }) {
+                    return Err(EditError::NotMedia);
+                }
+                if node.backwards == backwards {
+                    return Err(EditError::NothingToDo);
+                }
+                node.backwards = backwards;
+            }
             Edit::SetSmooth { id, smooth } => {
                 let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;
                 if node.smooth == smooth {
@@ -835,5 +844,23 @@ impl Sequence {
             self.spine.pop();
         }
         Ok(())
+    }
+}
+
+/// The start of `node` moves `delta` later. Playing forwards, it then starts that much further into its media;
+/// playing backwards it starts on the end of what it plays, which follows its length.
+fn start_moves(node: &mut Node, delta: Tick) {
+    let played = node.source_of(delta);
+    if let (false, Content::Media { source_in, .. }) = (node.backwards, &mut node.content) {
+        *source_in = (*source_in + played).max(Tick::ZERO);
+    }
+}
+
+/// The end of `node` moves `delta` later. Playing backwards, it ends on the earliest media it plays, which is then
+/// that much earlier.
+fn end_moves(node: &mut Node, delta: Tick) {
+    let played = node.source_of(delta);
+    if let (true, Content::Media { source_in, .. }) = (node.backwards, &mut node.content) {
+        *source_in = (*source_in - played).max(Tick::ZERO);
     }
 }

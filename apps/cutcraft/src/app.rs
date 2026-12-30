@@ -970,6 +970,10 @@ impl CutCraft {
             {
                 self.edit(Edit::SetSpeed { id, speed });
             }
+            let mut backwards = node.backwards;
+            if ui.checkbox(&mut backwards, "Backwards").on_hover_text("Plays the same media from its end to its start, picture and sound").changed() {
+                self.edit(Edit::SetBackwards { id, backwards });
+            }
         }
         ui.separator();
         ui.horizontal_wrapped(|ui| {

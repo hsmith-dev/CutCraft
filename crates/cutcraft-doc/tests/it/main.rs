@@ -505,3 +505,50 @@ fn a_gentle_move_starts_and_ends_slower_and_meets_the_even_one_at_the_keyframes_
     assert!(gentle[0] == even[0] && gentle[4] == even[4] && (gentle[2] - even[2]).abs() < 1.0e-9);
     assert!(gentle[1] < even[1] && gentle[3] > even[3], "{gentle:?} against {even:?}");
 }
+
+#[test]
+fn a_node_playing_backwards_keeps_the_same_media_under_cuts_and_trims() {
+    let played = |sequence: &Sequence, id: NodeId| {
+        let node = sequence.node(id).unwrap();
+        let Content::Media { source_in, .. } = node.content else { panic!() };
+        (source_in, source_in + node.duration)
+    };
+    let mut sequence = three();
+    let b = id(&sequence, "B");
+    assert_eq!(sequence.apply(Edit::SetBackwards { id: id(&sequence, "A"), backwards: false }, &media()), Err(EditError::NothingToDo));
+    sequence.apply(Edit::SetBackwards { id: b, backwards: true }, &media()).unwrap();
+    let (from, until) = played(&sequence, b);
+    // Its end is on its earliest media: a later end plays media from before that, and the latest stays.
+    sequence.apply(Edit::Trim { id: b, edge: Edge::End, delta: frames(10) }, &media()).unwrap();
+    assert_eq!(played(&sequence, b), (from - frames(10), until));
+    // Its start is on its latest media: a later start gives up the latest, and the earliest stays.
+    sequence.apply(Edit::Trim { id: b, edge: Edge::Start, delta: frames(8) }, &media()).unwrap();
+    assert_eq!(played(&sequence, b), (from - frames(10), until - frames(8)));
+    // Cut in two, the earlier half plays the later media, and between them they play what the whole did.
+    let whole = played(&sequence, b);
+    let at = sequence.start_of_node(b).unwrap() + frames(20);
+    sequence.apply(Edit::Cut { at, all: false }, &media()).unwrap();
+    let index = sequence.spine.iter().position(|node| node.id == b).unwrap();
+    let (first, second) = (played(&sequence, b), played(&sequence, sequence.spine[index + 1].id));
+    assert!(sequence.spine[index + 1].backwards);
+    assert_eq!((second.0, second.1, first.1), (whole.0, first.0, whole.1));
+
+    // A, at the head of its media, has nothing to play after its end when it plays backwards, and much before its start.
+    let a = id(&sequence, "A");
+    sequence.apply(Edit::SetBackwards { id: a, backwards: true }, &media()).unwrap();
+    assert_eq!(sequence.apply(Edit::Trim { id: a, edge: Edge::End, delta: frames(10) }, &media()), Err(EditError::NothingToDo));
+    sequence.apply(Edit::Trim { id: a, edge: Edge::Start, delta: frames(-10) }, &media()).unwrap();
+    assert_eq!(played(&sequence, a), (frames(0), frames(58)));
+    assert_eq!(sequence.apply(Edit::SetBackwards { id: a, backwards: true }, &media()), Err(EditError::NothingToDo));
+
+    // Documents keep the direction.
+    let mut event = Event::new("Event");
+    event.assets.push(library().events[0].assets[0].clone());
+    for document in [Doc::Fcpxml, Doc::Otio] {
+        let mut report = Report::default();
+        let text = interchange::write(&event, &sequence, document, &mut report).unwrap();
+        let read = interchange::read(&text, document, "Read", &mut Library::new("Read"), &mut report).unwrap();
+        let back: Vec<bool> = read.sequences[0].spine.iter().map(|node| node.backwards).collect();
+        assert_eq!(back, sequence.spine.iter().map(|node| node.backwards).collect::<Vec<_>>(), "{document:?}");
+    }
+}

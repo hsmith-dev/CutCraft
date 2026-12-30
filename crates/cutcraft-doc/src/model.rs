@@ -323,6 +323,9 @@ pub struct Node {
     /// Between keyframes the picture starts gently and stops gently, where otherwise it moves evenly.
     #[serde(default)]
     pub smooth: bool,
+    /// The node plays its media from the end of what it plays to the start. `source_in` is still the earliest media it plays.
+    #[serde(default)]
+    pub backwards: bool,
     /// The node's loudness over time, earliest first. While there are any, they stand in place of `gain_db`.
     #[serde(default)]
     pub levels: Vec<Level>,
@@ -345,6 +348,12 @@ impl Node {
     /// How much of its media the node plays in `played` of the sequence's time.
     pub fn source_of(&self, played: Tick) -> Tick {
         if self.speed == 1.0 { played } else { Tick((played.0 as f64 * self.speed).round() as i64) }
+    }
+
+    /// How far past `source_in` the media is that the node plays `played` after its start. `frame` is one frame of the
+    /// sequence: a node playing backwards starts on the last frame of what it plays.
+    pub fn media_at(&self, played: Tick, frame: Tick) -> Tick {
+        if self.backwards { self.source_of(self.duration - frame - played) } else { self.source_of(played) }
     }
 
     /// How long the node takes to play `source` of its media.
@@ -432,6 +441,7 @@ impl Node {
             markers: Vec::new(),
             keyframes: Vec::new(),
             smooth: false,
+            backwards: false,
             levels: Vec::new(),
             takes: Vec::new(),
             attached: Vec::new(),

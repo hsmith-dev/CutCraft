@@ -222,6 +222,7 @@ impl Renderer {
         let height = ((u64::from(full.1) * u64::from(width) / u64::from(full.0)) as u32).max(2);
         let mut frame = Frame { width, height, rgba: [0, 0, 0, 255].repeat(width as usize * height as usize), notes: Vec::new() };
         let time = sequence.format.rate.snap(time.max(Tick::ZERO));
+        let one = sequence.format.rate.frame_duration().max(Tick(1));
         let mut playing: Vec<_> = sequence
             .spans()
             .into_iter()
@@ -270,7 +271,7 @@ impl Renderer {
                             frame.notes.push(format!("\"{}\" is a sequence that is missing, or that is inside itself", node.name));
                             continue;
                         };
-                        let at = (*source_in + node.source_of(time - span.start)).max(Tick::ZERO);
+                        let at = (*source_in + node.media_at(time - span.start, one)).max(Tick::ZERO);
                         let drawn = self.inner.get_or_insert_default().frame_inside(event, inside, at, width, depth + 1);
                         frame.notes.extend(drawn.notes);
                         lay(&mut frame, &Picture { width: drawn.width, height: drawn.height, rgba: drawn.rgba }, Size::Fit, look);
@@ -285,7 +286,7 @@ impl Renderer {
                     let picture = match movie {
                         // During a dissolve a node plays before its start or after its end.
                         Ok(movie) => {
-                            movie.picture_at((*source_in + node.source_of(time - span.start)).max(Tick::ZERO)).map_err(|error| error.to_string())
+                            movie.picture_at((*source_in + node.media_at(time - span.start, one)).max(Tick::ZERO)).map_err(|error| error.to_string())
                         }
                         Err(error) => Err(error.clone()),
                     };
@@ -323,6 +324,12 @@ impl Renderer {
             if asset.audio.is_none() {
                 continue;
             }
+            // Where in the media, in seconds, the node is at a moment of the sequence.
+            let node_end = node_start + node.duration.seconds();
+            let media_at = |time: f64| {
+                let played = if node.backwards { node_end - time } else { time - node_start };
+                (source_in.seconds() + played * node.speed).max(0.0)
+            };
             let inside;
             // The samples to read, how many there are to a second, and which of them the first one is.
             let (left, right, step, first): (&[f32], &[f32], f64, f64) = if let Some(index) = asset.sequence {
@@ -332,8 +339,8 @@ impl Renderer {
                 };
                 // The stretch of the sequence inside that this block hears, mixed at its own rate.
                 let step = f64::from(within.format.sample_rate.max(1));
-                let at = |time: f64| (source_in.seconds() + (time - node_start) * node.speed).max(0.0);
-                let (early, late) = (at(from.max(node_from)), at(until.min(node_until)));
+                let (a, b) = (media_at(from.max(node_from)), media_at(until.min(node_until)));
+                let (early, late) = (a.min(b), a.max(b));
                 let first = (early * step).floor() as u64;
                 let count = ((late - early).max(0.0) * step).ceil() as usize + 3;
                 inside = self.inner.get_or_insert_default().mix_inside(event, within, first, count, depth + 1);
@@ -365,7 +372,7 @@ impl Renderer {
                 }
                 // Where this moment is in the file, between two of its samples.
                 // A node at another speed plays its sound higher or lower with it.
-                let position = ((source_in.seconds() + (time - node_start) * node.speed) * step - first).max(0.0);
+                let position = (media_at(time) * step - first).max(0.0);
                 let level = span.levels_at(time).map_or(0.0, |(_, sound)| sound) as f32;
                 let index = position.floor() as usize;
                 let part = (position - position.floor()) as f32;
