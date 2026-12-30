@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 craft-audio = { workspace = true }
 craft-media = { workspace = true }
+craft-png = { workspace = true }
 craft-video = { workspace = true }
 cutcraft-doc = { workspace = true }
 cutcraft-media = { workspace = true }

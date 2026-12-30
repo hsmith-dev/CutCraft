@@ -319,9 +319,7 @@ fn facts(path: &Path) -> Result<(cutcraft_doc::Tick, Option<VideoInfo>, Option<A
 /// The frame `sequence` shows at `seconds`, no wider than `wide`, and that frame as a PNG file's bytes.
 fn frame_png(event: &Event, sequence: &Sequence, seconds: f64, wide: u32) -> Result<(Vec<u8>, cutcraft_render::Frame), String> {
     let frame = cutcraft_render::Renderer::new().frame_within(event, sequence, cutcraft_doc::Tick::from_seconds_f64(seconds), wide);
-    let mut png = Vec::new();
-    craft_png::write_8bit(&mut png, frame.width, frame.height, craft_png::Layout::Rgba, &frame.rgba).map_err(|error| error.to_string())?;
-    Ok((png, frame))
+    Ok((cutcraft_render::png(&frame)?, frame))
 }
 
 fn quality_of(name: &str) -> Result<cutcraft_render::Quality, String> {

@@ -76,6 +76,20 @@ pub struct CutCraft {
 enum Choice {
     Media,
     Library,
+    /// Where to save the library.
+    SaveLibrary,
+    /// Where to write the sequence as a timeline document.
+    Timeline,
+    /// Where to write the sequence as a movie, or its sound alone.
+    Movie,
+    /// Where to write the frame at the playhead as a picture.
+    Still,
+}
+
+/// `path` with `extension` added when it has none of `known`.
+fn ending_in(path: &std::path::Path, known: &[&str], extension: &str) -> String {
+    let has = path.extension().and_then(|have| have.to_str()).is_some_and(|have| known.iter().any(|known| have.eq_ignore_ascii_case(known)));
+    if has { path.display().to_string() } else { format!("{}.{extension}", path.display()) }
 }
 
 /// The file choosers are opened without a window to belong to: the shell does not hand the app its window.
@@ -411,6 +425,19 @@ impl CutCraft {
                         match choice {
                             Choice::Library => self.open_library(&path),
                             Choice::Media => self.add_media_at(&path.display().to_string()),
+                            Choice::SaveLibrary => {
+                                self.path = ending_in(&path, &["cutcraft"], "cutcraft");
+                                self.save();
+                            }
+                            Choice::Timeline => {
+                                self.exchange = ending_in(&path, &["fcpxml", "otio"], "otio");
+                                self.export();
+                            }
+                            Choice::Movie => {
+                                self.movie_path = ending_in(&path, &["mp4", "wav"], "mp4");
+                                self.export_movie();
+                            }
+                            Choice::Still => self.write_still(&ending_in(&path, &["png"], "png")),
                         }
                     }
                 }
@@ -599,6 +626,20 @@ impl CutCraft {
         };
     }
 
+    /// Writes the frame at the playhead, at the sequence's size, as a PNG file.
+    fn write_still(&mut self, path: &str) {
+        let library = self.document.library();
+        let (Some(event), Some(sequence)) = (library.events.get(self.at.event), library.sequence(self.at)) else { return };
+        let frame = Renderer::new().frame(event, sequence, self.playhead);
+        let written = cutcraft_render::png(&frame)
+            .and_then(|png| craft_atomic::atomic_write(std::path::Path::new(path), &png).map_err(|error| error.to_string()));
+        self.status = match written {
+            Ok(()) if frame.notes.is_empty() => format!("Wrote {path}: {}x{}", frame.width, frame.height),
+            Ok(()) => format!("Wrote {path}: {}x{} — not shown: {}", frame.width, frame.height, frame.notes.join("; ")),
+            Err(error) => format!("Not written: {error}"),
+        };
+    }
+
     fn exchange_format(&mut self) -> Option<TimelineDocument> {
         let format = std::path::Path::new(self.exchange.trim())
             .extension()
@@ -665,6 +706,9 @@ impl CutCraft {
             if ui.button(save).clicked() {
                 self.save();
             }
+            if ui.button("Save as…").on_hover_text("Choose where to save the library").clicked() {
+                self.choosers.ask(FileDialog::save().title("Save the library").filter("CutCraft library", &["cutcraft"]), Choice::SaveLibrary);
+            }
             ui.separator();
             if ui.add_enabled(self.document.can_undo(), egui::Button::new("Undo")).clicked() {
                 self.document.undo();
@@ -680,6 +724,10 @@ impl CutCraft {
             }
             if ui.button("Write").clicked() {
                 self.export();
+            }
+            if ui.button("Write as…").on_hover_text("Choose where to write the sequence as a timeline document").clicked() {
+                let dialog = FileDialog::save().title("Write a timeline document").filter("OpenTimelineIO", &["otio"]).filter("FCPXML", &["fcpxml"]);
+                self.choosers.ask(dialog, Choice::Timeline);
             }
             ui.separator();
             ui.label("Movie");
@@ -698,6 +746,17 @@ impl CutCraft {
                 .clicked()
             {
                 self.export_movie();
+            }
+            if ui
+                .add_enabled(self.exporting.is_none(), egui::Button::new("Export as…"))
+                .on_hover_text("Choose where to write the movie, or the sound alone")
+                .clicked()
+            {
+                let dialog = FileDialog::save().title("Write a movie").filter("MP4 movie", &["mp4"]).filter("WAV sound", &["wav"]);
+                self.choosers.ask(dialog, Choice::Movie);
+            }
+            if ui.button("Still…").on_hover_text("Write the frame at the playhead as a PNG picture").clicked() {
+                self.choosers.ask(FileDialog::save().title("Write a still picture").filter("PNG picture", &["png"]), Choice::Still);
             }
         });
     }
@@ -1879,6 +1938,46 @@ mod tests {
         assert_eq!(other.document.library().events[0].assets, assets, "{}", other.status);
         assert_eq!(other.path, saved.display().to_string());
         let _ = std::fs::remove_file(saved);
+    }
+
+    /// A place chosen to write to gets the library, a timeline document, a still and a movie, each with the ending
+    /// its kind of file has when none was typed.
+    #[test]
+    fn chosen_places_are_written_to_with_the_ending_of_their_kind() {
+        let mut app = CutCraft::open(None);
+        app.document.change(|library| library.events[0].sequences[0].format = Format { width: 64, height: 36, ..Format::default() });
+        app.edit(Edit::Append { node: Node::new("Words", Content::Title { text: "Hi".into() }, Tick::from_seconds_f64(0.25)) });
+        let context = egui::Context::default();
+        let folder = std::env::temp_dir().join(format!("cutcraft-{}-places", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let places = [
+            (Choice::SaveLibrary, "film", "film.cutcraft"),
+            (Choice::Timeline, "cut", "cut.otio"),
+            (Choice::Timeline, "cut.fcpxml", "cut.fcpxml"),
+            (Choice::Still, "frame", "frame.png"),
+            (Choice::Movie, "movie", "movie.mp4"),
+        ];
+        for (choice, typed, written) in places {
+            let chosen = folder.join(typed);
+            app.choosers.set_override(Some(Box::new(move |_| Answer::Paths(vec![chosen.clone()]))));
+            app.choosers.ask(FileDialog::save(), choice);
+            frame(&mut app, &context, Vec::new());
+            // A movie is written in the background.
+            for _ in 0..1500 {
+                frame(&mut app, &context, Vec::new());
+                if app.exporting.is_none() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let size = std::fs::metadata(folder.join(written)).map(|file| file.len()).unwrap_or(0);
+            assert!(size > 0, "{written}: {}", app.status);
+            assert!(app.status.contains(written), "{}", app.status);
+        }
+        assert!(!app.document.is_dirty(), "the library was saved where it was chosen");
+        assert_eq!(cutcraft_media::probe(&folder.join("frame.png")).unwrap().picture.map(|(width, height, _)| (width, height)), Some((64, 36)));
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), places.len());
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// The preview's frames are made off the window's thread: the newest one asked for comes, in the size asked for.

@@ -15,7 +15,6 @@ clap = { workspace = true }
 craft-atomic = { workspace = true }
 craft-mcp = { workspace = true }
 craft-mcp-server = { workspace = true }
-craft-png = { workspace = true }
 craft-timeline = { workspace = true }
 cutcraft-doc = { workspace = true }
 cutcraft-media = { workspace = true }

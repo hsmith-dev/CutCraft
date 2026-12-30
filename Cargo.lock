@@ -2504,7 +2504,6 @@ dependencies = [
  "craft-atomic",
  "craft-mcp",
  "craft-mcp-server",
- "craft-png",
  "craft-timeline",
  "cutcraft-doc",
  "cutcraft-media",
@@ -2544,6 +2543,7 @@ version = "0.1.0"
 dependencies = [
  "craft-audio",
  "craft-media",
+ "craft-png",
  "craft-video",
  "cutcraft-doc",
  "cutcraft-media",

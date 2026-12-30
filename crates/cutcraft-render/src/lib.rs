@@ -428,6 +428,13 @@ pub struct Exported {
     pub notes: Vec<(String, u64)>,
 }
 
+/// A frame as the bytes of a PNG file.
+pub fn png(frame: &Frame) -> Result<Vec<u8>, String> {
+    let mut png = Vec::new();
+    craft_png::write_8bit(&mut png, frame.width, frame.height, craft_png::Layout::Rgba, &frame.rgba).map_err(|error| error.to_string())?;
+    Ok(png)
+}
+
 impl Exported {
     /// What was written, in a few words.
     pub fn said(&self) -> String {

@@ -49,12 +49,12 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Exchange | FCPXML 1.9–1.11 and OpenTimelineIO, read and written, with a note for everything not carried | Built |
 | Exchange | Edit decision lists, AAF | Not started (`craft-timeline`, `craft-aaf`) |
 | Output | A sequence written as an MP4 file, H.264 picture and AAC sound, from the window (in the background) and the command line | Built, at three qualities and at the sequence's size or narrower. The command line can write a part of the sequence; the window writes all of it. One container and one pair of codecs |
-| Output | One frame of a sequence as a PNG file | Done from the command line and for an agent; the window has no button for it |
+| Output | One frame of a sequence as a PNG file | Done from the window (the frame at the playhead, at the sequence's size), the command line and for an agent |
 | Output | The sound alone as a WAV file | Done: two channels of 24-bit samples at the sequence's rate, all of the sequence or a part, by naming a file that ends in `.wav` in the window, the command line or the agent's tool. Read back in trials, not listened to |
 | Output | Other codecs and containers | Not started |
 | Interface | Shelf, node settings, sequence view, status line | Built, plain |
 | Interface | Keyboard commands | Built, fixed keys: Space plays, arrows step a frame (Shift: ten) or jump between cuts, Home and End, Delete removes (Shift: leaves a gap), ⌘B cuts, ⌘Z and ⇧⌘Z undo and redo, ⌘S saves. Not yet through the Craft command registry, so they cannot be changed |
-| Interface | Choosing media and a library in the system's file chooser, and dropping files on the window | Done for opening; the files to save to are still typed |
+| Interface | Choosing files in the system's file chooser, and dropping files on the window | Done for opening media and libraries, and for where the library, a timeline document, a movie or a still is written; a name typed without an ending gets the ending of its kind. The choosers are tried in trials with answers given to them, not yet on a screen |
 | Interface | Menus, docking | Not started |
 | Interface | Translation, screen-reader names for the sequence view | Not started |
 | Automation | Every edit as JSON from the command line | Built |
