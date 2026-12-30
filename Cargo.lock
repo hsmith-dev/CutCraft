@@ -2444,6 +2444,8 @@ dependencies = [
  "craft-video",
  "cutcraft-doc",
  "cutcraft-media",
+ "epaint_default_fonts",
+ "skrifa 0.47.0",
 ]
 
 [[package]]

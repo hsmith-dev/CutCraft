@@ -3,8 +3,9 @@
 //!
 //! A frame is the sequence's size. It starts black; each picture playing at the time, from the
 //! spine up through the lanes above it, is scaled to fit inside the frame, centred, and laid over
-//! what is below at the node's opacity. Titles are not drawn here yet: a frame that has one says so
-//! in its notes.
+//! what is below at the node's opacity, then moved, sized, turned and cropped as the node says.
+//! Titles are drawn the same way from their text. A node that fades or dissolves is laid at the
+//! part of its opacity it has reached.
 //!
 //! The sound of a stretch of time ([`Renderer::mix`]) is two channels at the sequence's sample
 //! rate: every node playing in it, in any lane, adds its media's sound at the node's gain.
@@ -15,7 +16,9 @@ use std::path::Path;
 
 use craft_media::isobmff::{AvcConfig, Brand, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use craft_video::h264::{Encoder, EncoderConfig, PacketFormat, RateControl, YuvFrame};
-use cutcraft_doc::{Content, Event, Sequence, Tick};
+use cutcraft_doc::{Content, Crop, Event, NodeId, Placement, Sequence, Tick};
+
+mod text;
 use cutcraft_media::{Movie, Picture, Sound};
 
 /// The largest frame, in pixels a side.
@@ -35,9 +38,22 @@ pub struct Frame {
 #[derive(Default)]
 pub struct Renderer {
     /// Open files by path. A file that would not open is kept with why, so it is not tried again each frame.
-    movies: HashMap<String, Result<Movie, String>>,
+    /// Each node has its own, so that two nodes showing different times of one file do not seek back and forth.
+    movies: HashMap<(String, NodeId), Result<Movie, String>>,
+    /// The last title drawn for each node, with the text and letter size it was drawn from.
+    titles: HashMap<NodeId, Title>,
     /// The decoded sound of files by path, or why a file has none to give.
     sounds: HashMap<String, Result<Sound, String>>,
+}
+
+/// A title as it was last drawn.
+#[derive(Default)]
+struct Title {
+    text: String,
+    /// The height of a line, in pixels.
+    size: u32,
+    /// The picture, and how many characters the font had no letter for. `None` when the text draws nothing.
+    drawn: Option<(Picture, usize)>,
 }
 
 /// Two channels of sound, left then right, the same length.
@@ -50,42 +66,73 @@ pub struct Mix {
     pub notes: Vec<String>,
 }
 
-/// Lays `over`, scaled to fit inside the frame and centred, on `frame` at `opacity`.
-fn lay(frame: &mut Frame, over: &Picture, opacity: f64) {
+/// What a picture's size of 1 is.
+#[derive(Clone, Copy, PartialEq)]
+enum Size {
+    /// The largest size that fits inside the frame.
+    Fit,
+    /// One of its pixels to one of the frame's.
+    Own,
+}
+
+/// Lays `over` on `frame` at `opacity`: placed, turned and cropped as the node says.
+fn lay(frame: &mut Frame, over: &Picture, size: Size, placement: Placement, crop: Crop, opacity: f64) {
     if over.width == 0 || over.height == 0 || over.rgba.len() < over.width as usize * over.height as usize * 4 {
         return;
     }
     let (fw, fh) = (f64::from(frame.width), f64::from(frame.height));
     let (ow, oh) = (f64::from(over.width), f64::from(over.height));
-    let scale = (fw / ow).min(fh / oh);
-    let (dw, dh) = ((ow * scale).round().clamp(1.0, fw) as u32, (oh * scale).round().clamp(1.0, fh) as u32);
-    let (left, top) = ((frame.width - dw) / 2, (frame.height - dh) / 2);
-    let opacity = (opacity.clamp(0.0, 1.0) * 256.0).round() as u32;
+    let scale = match size {
+        Size::Fit => (fw / ow).min(fh / oh) * placement.scale,
+        Size::Own => 1.0,
+    };
+    if !scale.is_finite() || scale <= 0.0 {
+        return;
+    }
+    let centre = (fw / 2.0 + placement.x * fw, fh / 2.0 + placement.y * fh);
+    let (sin, cos) = placement.rotation.to_radians().sin_cos();
+    // The part of the picture that is kept, in its own pixels.
+    let (x0, y0, x1, y1) = (crop.left * ow, crop.top * oh, ow - crop.right * ow, oh - crop.bottom * oh);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    // Where the kept part's corners land in the frame bounds the pixels to visit.
+    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| {
+        let (dx, dy) = ((x - ow / 2.0) * scale, (y - oh / 2.0) * scale);
+        (centre.0 + dx * cos - dy * sin, centre.1 + dx * sin + dy * cos)
+    });
+    let low = |pick: fn(&(f64, f64)) -> f64, most: f64| corners.iter().map(pick).fold(f64::INFINITY, f64::min).floor().clamp(0.0, most) as usize;
+    let high = |pick: fn(&(f64, f64)) -> f64, most: f64| corners.iter().map(pick).fold(f64::NEG_INFINITY, f64::max).ceil().clamp(0.0, most) as usize;
+    let (left, right) = (low(|corner| corner.0, fw), high(|corner| corner.0, fw));
+    let (top, bottom) = (low(|corner| corner.1, fh), high(|corner| corner.1, fh));
+    let opacity = opacity.clamp(0.0, 1.0);
     let (sw, sh) = (over.width as usize, over.height as usize);
-    for y in 0..dh {
-        // The centre of each frame pixel, in the picture's pixels, between the four it falls among.
-        let sy = ((f64::from(y) + 0.5) * oh / f64::from(dh) - 0.5).clamp(0.0, oh - 1.0);
-        let (y0, fy) = (sy.floor() as usize, (sy.fract() * 256.0) as u32);
-        let y1 = (y0 + 1).min(sh - 1);
-        let row = ((top + y) as usize * frame.width as usize + left as usize) * 4;
-        for x in 0..dw {
-            let sx = ((f64::from(x) + 0.5) * ow / f64::from(dw) - 0.5).clamp(0.0, ow - 1.0);
-            let (x0, fx) = (sx.floor() as usize, (sx.fract() * 256.0) as u32);
-            let x1 = (x0 + 1).min(sw - 1);
-            let at = |px: usize, py: usize, channel: usize| u32::from(over.rgba[(py * sw + px) * 4 + channel]);
-            let alpha = {
-                let upper = at(x0, y0, 3) * (256 - fx) + at(x1, y0, 3) * fx;
-                let lower = at(x0, y1, 3) * (256 - fx) + at(x1, y1, 3) * fx;
-                (upper * (256 - fy) + lower * fy) >> 16
+    let at = |px: usize, py: usize, channel: usize| f64::from(over.rgba[(py * sw + px) * 4 + channel]);
+    for y in top..bottom {
+        for x in left..right {
+            // The centre of this frame pixel, in the picture's pixels.
+            let (dx, dy) = (x as f64 + 0.5 - centre.0, y as f64 + 0.5 - centre.1);
+            let sx = (dx * cos + dy * sin) / scale + ow / 2.0;
+            let sy = (-dx * sin + dy * cos) / scale + oh / 2.0;
+            // How far inside the kept part it is, in frame pixels: under one pixel at an edge is part cover.
+            let inside = ((sx - x0).min(x1 - sx).min(sy - y0).min(y1 - sy) * scale + 0.5).clamp(0.0, 1.0);
+            if inside <= 0.0 {
+                continue;
+            }
+            let (px, py) = ((sx - 0.5).clamp(0.0, ow - 1.0), (sy - 0.5).clamp(0.0, oh - 1.0));
+            let (ax, ay) = (px.floor() as usize, py.floor() as usize);
+            let (bx, by) = ((ax + 1).min(sw - 1), (ay + 1).min(sh - 1));
+            let (fx, fy) = (px.fract(), py.fract());
+            let read = |channel: usize| {
+                let upper = at(ax, ay, channel) * (1.0 - fx) + at(bx, ay, channel) * fx;
+                let lower = at(ax, by, channel) * (1.0 - fx) + at(bx, by, channel) * fx;
+                upper * (1.0 - fy) + lower * fy
             };
-            let cover = alpha * opacity / 255;
-            let out = row + x as usize * 4;
+            let cover = read(3) / 255.0 * opacity * inside;
+            let out = (y * frame.width as usize + x) * 4;
             for channel in 0..3 {
-                let upper = at(x0, y0, channel) * (256 - fx) + at(x1, y0, channel) * fx;
-                let lower = at(x0, y1, channel) * (256 - fx) + at(x1, y1, channel) * fx;
-                let value = (upper * (256 - fy) + lower * fy) >> 16;
-                let under = u32::from(frame.rgba[out + channel]);
-                frame.rgba[out + channel] = ((value * cover + under * (256 - cover)) >> 8).min(255) as u8;
+                let under = f64::from(frame.rgba[out + channel]);
+                frame.rgba[out + channel] = (read(channel) * cover + under * (1.0 - cover)).round().clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -110,16 +157,31 @@ impl Renderer {
         let mut frame = Frame { width, height, rgba: [0, 0, 0, 255].repeat(width as usize * height as usize), notes: Vec::new() };
         let time = sequence.format.rate.snap(time.max(Tick::ZERO));
         let mut playing: Vec<_> = sequence
-            .placed()
+            .spans()
             .into_iter()
-            .filter(|placed| placed.lane >= 0 && placed.node.enabled && time >= placed.start && time < placed.start + placed.node.duration)
+            .filter(|span| span.lane >= 0 && span.node.enabled)
+            .filter_map(|span| span.levels(time).map(|(level, _)| (span, level)))
             .collect();
-        playing.sort_by_key(|placed| placed.lane);
-        for placed in playing {
-            let node = placed.node;
+        playing.sort_by_key(|(span, _)| span.lane);
+        for (span, level) in playing {
+            let node = span.node;
+            let opacity = node.opacity * level;
             match &node.content {
                 Content::Gap => {}
-                Content::Title { .. } => frame.notes.push(format!("the title \"{}\" is not drawn yet", node.name)),
+                Content::Title { text } => {
+                    // A line of a title is a tenth of the frame's height at size 1.
+                    let size = (f64::from(height) / 10.0 * node.placement.scale).round().clamp(4.0, 2000.0) as u32;
+                    let title = self.titles.entry(node.id).or_default();
+                    if title.text != *text || title.size != size {
+                        *title = Title { text: text.clone(), size, drawn: text::picture(text, size as f32) };
+                    }
+                    if let Some((picture, missing)) = &title.drawn {
+                        lay(&mut frame, picture, Size::Own, node.placement, node.crop, opacity);
+                        if *missing > 0 {
+                            frame.notes.push(format!("the title \"{}\" has {missing} characters the title font cannot draw", node.name));
+                        }
+                    }
+                }
                 Content::Media { asset, source_in } => {
                     let Some(asset) = event.asset(*asset) else {
                         frame.notes.push(format!("\"{}\" uses media the event does not have", node.name));
@@ -132,13 +194,15 @@ impl Renderer {
                         frame.notes.push(format!("\"{}\" has no file", node.name));
                         continue;
                     };
-                    let movie = self.movies.entry(path.clone()).or_insert_with(|| Movie::open(Path::new(path)).map_err(|error| error.to_string()));
+                    let movie =
+                        self.movies.entry((path.clone(), node.id)).or_insert_with(|| Movie::open(Path::new(path)).map_err(|error| error.to_string()));
                     let picture = match movie {
-                        Ok(movie) => movie.picture_at(*source_in + (time - placed.start)).map_err(|error| error.to_string()),
+                        // During a dissolve a node plays before its start or after its end.
+                        Ok(movie) => movie.picture_at((*source_in + (time - span.start)).max(Tick::ZERO)).map_err(|error| error.to_string()),
                         Err(error) => Err(error.clone()),
                     };
                     match picture {
-                        Ok(picture) => lay(&mut frame, picture, node.opacity),
+                        Ok(picture) => lay(&mut frame, picture, Size::Fit, node.placement, node.crop, opacity),
                         Err(error) => frame.notes.push(format!("{path}: {error}")),
                     }
                 }
@@ -155,10 +219,11 @@ impl Renderer {
         let mut mix = Mix { sample_rate: rate, left: vec![0.0; frames], right: vec![0.0; frames], notes: Vec::new() };
         let seconds = |sample: u64| sample as f64 / f64::from(rate);
         let (from, until) = (seconds(start), seconds(start + frames as u64));
-        for placed in sequence.placed() {
-            let node = placed.node;
+        for span in sequence.spans() {
+            let node = span.node;
             let Content::Media { asset, source_in } = &node.content else { continue };
-            let (node_from, node_until) = (placed.start.seconds(), (placed.start + node.duration).seconds());
+            let (node_from, node_until) = (span.from.seconds(), span.until.seconds());
+            let node_start = span.start.seconds();
             if !node.enabled || node_until <= from || node_from >= until {
                 continue;
             }
@@ -188,7 +253,8 @@ impl Renderer {
                     continue;
                 }
                 // Where this moment is in the file, between two of its samples.
-                let position = (source_in.seconds() + (time - node_from)) * step;
+                let position = ((source_in.seconds() + (time - node_start)) * step).max(0.0);
+                let level = span.levels_at(time).map_or(0.0, |(_, sound)| sound) as f32;
                 let index = position.floor() as usize;
                 let part = (position - position.floor()) as f32;
                 let read = |channel: &[f32]| match (channel.get(index), channel.get(index + 1)) {
@@ -196,8 +262,8 @@ impl Renderer {
                     (Some(a), None) => *a,
                     _ => 0.0,
                 };
-                mix.left[at] += read(left) * gain;
-                mix.right[at] += read(right) * gain;
+                mix.left[at] += read(left) * gain * level;
+                mix.right[at] += read(right) * gain * level;
             }
         }
         mix

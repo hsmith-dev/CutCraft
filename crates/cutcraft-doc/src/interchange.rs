@@ -23,7 +23,7 @@ use craft_timeline::interchange::{
 use craft_timeline::{ExportOptions, FcpxmlVersion, Format as DocFormat, ImportOptions, Report};
 
 use crate::edit::{Edit, MediaLengths};
-use crate::model::{Asset, AssetId, AudioInfo, Content, Event, Format, Library, Marker, Node, Sequence, VideoInfo};
+use crate::model::{Asset, AssetId, AudioInfo, Content, Crop, Event, Format, Library, Marker, Node, Placement, Sequence, VideoInfo};
 
 /// The name CutCraft's own data goes under in documents that can carry it.
 const NAMESPACE: &str = "cutcraft";
@@ -64,6 +64,20 @@ struct Extra {
     role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    placement: Option<Placement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    crop: Option<Crop>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    fade_in: Tick,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    fade_out: Tick,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    dissolve: Tick,
+}
+
+fn is_zero(time: &Tick) -> bool {
+    *time == Tick::ZERO
 }
 
 fn extra_of(node: &Node) -> Option<String> {
@@ -71,10 +85,17 @@ fn extra_of(node: &Node) -> Option<String> {
         Content::Title { text } => Some(text.clone()),
         _ => None,
     };
-    if node.role.is_empty() && title.is_none() {
-        return None;
-    }
-    serde_json::to_string(&Extra { role: node.role.clone(), title }).ok()
+    let extra = Extra {
+        role: node.role.clone(),
+        title,
+        placement: (node.placement != Placement::default()).then_some(node.placement),
+        crop: (node.crop != Crop::default()).then_some(node.crop),
+        fade_in: node.fade_in,
+        fade_out: node.fade_out,
+        dissolve: node.dissolve,
+    };
+    let text = serde_json::to_string(&extra).ok()?;
+    (text != "{}").then_some(text)
 }
 
 fn track_item(project: &mut Project, item: ItemId, kind: TrackKind, node: &Node, start: Tick, link: Option<u64>) -> TrackItem {
@@ -249,6 +270,16 @@ pub fn write(event: &Event, sequence: &Sequence, document: Document, report: &mu
         xmeml_version: 5,
         fcpxml_version: FcpxmlVersion::default(),
     };
+    if document == Document::Fcpxml {
+        // That document has no place for an application's own data, which is where these are kept.
+        for placed in sequence.placed() {
+            let node = placed.node;
+            let fades = [node.fade_in, node.fade_out, node.dissolve].iter().any(|time| *time > Tick::ZERO);
+            if node.placement != Placement::default() || node.crop != Crop::default() || fades || !node.role.is_empty() {
+                report.warn(format!("the placement, crop, fades, dissolve and role of \"{}\" are not kept", node.name));
+            }
+        }
+    }
     match document {
         Document::Fcpxml => craft_timeline::fcpxml::export(&project, id, &options, report),
         Document::Otio => craft_timeline::otio::export(&project, id, &options, report),
@@ -288,6 +319,13 @@ fn node_of(project: &Project, clip: &TrackItem, assets: &BTreeMap<ItemId, AssetI
     node.gain_db = if clip.gain_db.is_finite() { clip.gain_db.clamp(-96.0, 24.0) } else { 0.0 };
     node.opacity = param(clip, OPACITY, "opacity").and_then(|param| param.value.as_f64()).map_or(1.0, |percent| (percent / 100.0).clamp(0.0, 1.0));
     node.role = extra.role;
+    // These come from a file anyone could have written: what is out of range is left at its usual setting.
+    node.placement = extra.placement.filter(Placement::is_valid).unwrap_or_default();
+    node.crop = extra.crop.filter(Crop::is_valid).unwrap_or_default();
+    if extra.fade_in >= Tick::ZERO && extra.fade_out >= Tick::ZERO && extra.fade_in.saturating_add(extra.fade_out) <= node.duration {
+        (node.fade_in, node.fade_out) = (extra.fade_in, extra.fade_out);
+    }
+    node.dissolve = extra.dissolve.clamp(Tick::ZERO, node.duration);
     node.markers = clip
         .markers
         .iter()

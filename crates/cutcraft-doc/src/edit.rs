@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use craft_time::Tick;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AssetId, Attached, Content, Marker, Node, NodeId, Place, Sequence};
+use crate::model::{AssetId, Attached, Content, Crop, Marker, Node, NodeId, Place, Placement, Sequence};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,6 +97,27 @@ pub enum Edit {
         id: NodeId,
         role: String,
     },
+    /// Put the node's picture somewhere in the frame, at a size and an angle.
+    SetPlacement {
+        id: NodeId,
+        placement: Placement,
+    },
+    SetCrop {
+        id: NodeId,
+        crop: Crop,
+    },
+    /// Bring the node up from nothing over `fade_in` and down to nothing over `fade_out`.
+    SetFades {
+        id: NodeId,
+        fade_in: Tick,
+        fade_out: Tick,
+    },
+    /// Dissolve the spine node before `id` into it over `duration`, centred on the cut. Zero makes it a cut again.
+    /// Media needs half of `duration` to spare past the cut on each side.
+    SetDissolve {
+        id: NodeId,
+        duration: Tick,
+    },
     Rename {
         id: NodeId,
         name: String,
@@ -128,6 +149,8 @@ pub enum EditError {
     BadValue,
     /// The node is not media.
     NotMedia,
+    /// The media has too little to spare past the cut for the dissolve.
+    NoSpare,
 }
 
 impl std::fmt::Display for EditError {
@@ -140,6 +163,7 @@ impl std::fmt::Display for EditError {
             EditError::NothingToDo => write!(f, "there is nothing there to change"),
             EditError::BadValue => write!(f, "the value is out of range"),
             EditError::NotMedia => write!(f, "the node is not media"),
+            EditError::NoSpare => write!(f, "the media has too little to spare past the cut for a dissolve that long"),
         }
     }
 }
@@ -482,6 +506,49 @@ impl Sequence {
                     return Err(EditError::BadValue);
                 }
                 self.node_mut(id).ok_or(EditError::NoSuchNode(id))?.opacity = opacity;
+            }
+            Edit::SetPlacement { id, placement } => {
+                if !placement.is_valid() {
+                    return Err(EditError::BadValue);
+                }
+                self.node_mut(id).ok_or(EditError::NoSuchNode(id))?.placement = Placement { rotation: placement.rotation % 360.0, ..placement };
+            }
+            Edit::SetCrop { id, crop } => {
+                if !crop.is_valid() {
+                    return Err(EditError::BadValue);
+                }
+                self.node_mut(id).ok_or(EditError::NoSuchNode(id))?.crop = crop;
+            }
+            Edit::SetFades { id, fade_in, fade_out } => {
+                let (fade_in, fade_out) = (self.on_grid(fade_in), self.on_grid(fade_out));
+                let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;
+                if fade_in < Tick::ZERO || fade_out < Tick::ZERO || fade_in + fade_out > node.duration {
+                    return Err(EditError::BadValue);
+                }
+                (node.fade_in, node.fade_out) = (fade_in, fade_out);
+            }
+            Edit::SetDissolve { id, duration } => {
+                let half = self.on_grid(Tick(duration.0 / 2));
+                let index = self.spine.iter().position(|node| node.id == id).ok_or(if self.node(id).is_some() {
+                    EditError::WrongPlace
+                } else {
+                    EditError::NoSuchNode(id)
+                })?;
+                let Some(before) = index.checked_sub(1).and_then(|before| self.spine.get(before)) else { return Err(EditError::WrongPlace) };
+                let node = &self.spine[index];
+                if duration < Tick::ZERO || half > node.duration || half > before.duration {
+                    return Err(EditError::BadValue);
+                }
+                // The node going out plays on past the cut, and the one coming in starts before it.
+                if let Content::Media { asset, source_in } = &before.content
+                    && media.get(asset).is_some_and(|length| *source_in + before.duration + half > *length)
+                {
+                    return Err(EditError::NoSpare);
+                }
+                if matches!(&node.content, Content::Media { source_in, .. } if *source_in < half) {
+                    return Err(EditError::NoSpare);
+                }
+                self.spine[index].dissolve = half + half;
             }
             Edit::SetRole { id, role } => self.node_mut(id).ok_or(EditError::NoSuchNode(id))?.role = role,
             Edit::Rename { id, name } => self.node_mut(id).ok_or(EditError::NoSuchNode(id))?.name = name,

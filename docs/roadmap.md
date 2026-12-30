@@ -23,17 +23,18 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Playback | Sound in the window | Not started: needs a sound output device |
 | Playback | Pictures layered from the spine up by opacity, each scaled to fit the sequence's frame | Built (`cutcraft-render`) |
 | Picture | Opacity | Built |
-| Picture | Position, scale, rotation, crop, keyframes | Not started |
-| Picture | Transitions | Not started; dropped on import, with a note |
+| Picture | Placement in the frame, size, turn and crop per node | Built: in frames, exports, the window's inspector and edits. Not kept by FCPXML (reported); kept by OpenTimelineIO |
+| Picture | Settings that change over time (keyframes) | Not started |
+| Picture | Dissolve between neighbours on the spine, centred on the cut, picture and sound; fade in and out per node | Built. The picture coming in is laid over the one going out, so a see-through picture coming in does not fade the other away. Other transitions: not started. Transitions in imported documents are dropped, with a note |
 | Picture | Colour correction, scopes, looks | Not started (`craft-scopes`, `craft-cms`) |
-| Picture | Titles | Plain text drawn over the window's preview only; not in exported movies (with a note); no fonts, placement or styles; not carried by FCPXML, with a note |
+| Picture | Titles | Plain white text drawn in frames and exports, centred lines, placed and sized like any picture. One built-in font (Ubuntu Light), no shaping, so joining and right-to-left scripts do not set correctly; characters the font lacks are left out and reported. No styles. Not carried by FCPXML, with a note |
 | Picture | Speed changes, freeze frames | Not started; dropped on import, with a note |
 | Sound | The sound of MP4, QuickTime, WAV, AIFF and MP3 media mixed to two channels at the sequence's rate, with gain per node | Built for export (`cutcraft-render`); a file's sound is decoded whole into memory, two hours at most |
 | Sound | Roles for sorting and exporting stems | Free-text label only |
-| Sound | Fades, keyframed levels, effects, meters | Not started |
+| Sound | Levels that change over time, effects, meters | Not started (fades and dissolves are built, above) |
 | Exchange | FCPXML 1.9–1.11 and OpenTimelineIO, read and written, with a note for everything not carried | Built |
 | Exchange | Edit decision lists, AAF | Not started (`craft-timeline`, `craft-aaf`) |
-| Output | A sequence written as an MP4 file, H.264 picture and AAC sound, from the window (in the background) and the command line | Built: fixed quality, no titles |
+| Output | A sequence written as an MP4 file, H.264 picture and AAC sound, from the window (in the background) and the command line | Built: fixed quality |
 | Output | Other codecs and containers, quality settings, stills, sound-only files | Not started |
 | Interface | Shelf, node settings, sequence view, status line | Built, plain |
 | Interface | File dialogs, menus, keyboard commands through the Craft command registry, docking | Not started: file names are typed |

@@ -254,3 +254,86 @@ fn a_document_that_is_not_one_is_an_error() {
         assert!(interchange::read("not a timeline", document, "Read", &mut into, &mut report).is_err());
     }
 }
+
+#[test]
+fn a_dissolve_needs_media_to_spare_past_the_cut() {
+    let mut sequence = three();
+    let (b, c) = (id(&sequence, "B"), id(&sequence, "C"));
+    let before = sequence.clone();
+    // A starts at the start of its media, so nothing of it could play before A; and the first node has none before it.
+    assert_eq!(sequence.apply(Edit::SetDissolve { id: id(&sequence, "A"), duration: frames(12) }, &media()), Err(EditError::WrongPlace));
+    // B's media ends where B does.
+    let short: MediaLengths = [(A, frames(148))].into_iter().collect();
+    assert_eq!(sequence.apply(Edit::SetDissolve { id: c, duration: frames(12) }, &short), Err(EditError::NoSpare));
+    assert_eq!(sequence.apply(Edit::SetDissolve { id: b, duration: frames(400) }, &media()), Err(EditError::BadValue));
+    assert_eq!(sequence, before);
+
+    sequence.apply(Edit::SetDissolve { id: b, duration: frames(12) }, &media()).unwrap();
+    assert_eq!(sequence.duration(), before.duration(), "a dissolve moves nothing");
+    let spans = sequence.spans();
+    let (a_span, b_span) = (spans[0], spans[1]);
+    assert!(a_span.until > b_span.start && b_span.from < b_span.start, "each plays past the cut");
+    // Across the dissolve the node coming in rises and the sound of the one going out falls.
+    let (early, late) = (b_span.from + frames(2), b_span.start + frames(4));
+    assert!(b_span.levels(early).unwrap().0 < b_span.levels(late).unwrap().0);
+    assert!(a_span.levels(early).unwrap().1 > a_span.levels(late).unwrap().1);
+    assert_eq!(a_span.levels(a_span.until), None);
+    // An attached node cannot dissolve from the spine.
+    sequence.apply(Edit::Attach { at: frames(10), lane: 1, node: clip("Over", 500, 24) }, &media()).unwrap();
+    assert_eq!(sequence.apply(Edit::SetDissolve { id: id(&sequence, "Over"), duration: frames(12) }, &media()), Err(EditError::WrongPlace));
+}
+
+#[test]
+fn picture_settings_outside_their_range_are_refused() {
+    let mut sequence = three();
+    let a = id(&sequence, "A");
+    let before = sequence.clone();
+    let crop = |left: f64, right: f64| cutcraft_doc::Crop { left, right, ..Default::default() };
+    assert_eq!(sequence.apply(Edit::SetCrop { id: a, crop: crop(0.6, 0.5) }, &media()), Err(EditError::BadValue));
+    let placement = cutcraft_doc::Placement { scale: 0.0, ..Default::default() };
+    assert_eq!(sequence.apply(Edit::SetPlacement { id: a, placement }, &media()), Err(EditError::BadValue));
+    assert_eq!(sequence.apply(Edit::SetFades { id: a, fade_in: frames(30), fade_out: frames(30) }, &media()), Err(EditError::BadValue));
+    assert_eq!(sequence, before);
+    sequence.apply(Edit::SetFades { id: a, fade_in: frames(24), fade_out: frames(24) }, &media()).unwrap();
+    sequence.apply(Edit::SetCrop { id: a, crop: crop(0.25, 0.25) }, &media()).unwrap();
+    // A library written before these settings existed reads with none of them set.
+    let mut old = serde_json::to_value(&before).unwrap();
+    for node in old["spine"].as_array_mut().unwrap() {
+        for key in ["placement", "crop", "fadeIn", "fadeOut", "dissolve"] {
+            node.as_object_mut().unwrap().remove(key);
+        }
+    }
+    assert_eq!(serde_json::from_value::<Sequence>(old).unwrap(), before);
+}
+
+#[test]
+fn documents_keep_how_a_node_is_placed_faded_and_dissolved() {
+    let mut library = library();
+    let event = &mut library.events[0];
+    let index = event.sequences[0].spine.iter().position(|node| matches!(node.content, Content::Media { .. })).unwrap();
+    let node = &mut event.sequences[0].spine[index];
+    node.placement = cutcraft_doc::Placement { x: 0.25, y: -0.125, scale: 0.5, rotation: 30.0 };
+    node.crop = cutcraft_doc::Crop { left: 0.125, ..Default::default() };
+    (node.fade_in, node.fade_out, node.dissolve) = (frames(2), frames(4), frames(2));
+    let (name, wrote) = (node.name.clone(), node.clone());
+    // FCPXML has nowhere to keep them, and says so.
+    let mut report = Report::default();
+    interchange::write(event, &event.sequences[0], Doc::Fcpxml, &mut report).unwrap();
+    assert!(report.warnings().any(|entry| entry.message.contains(&name)), "{report:?}");
+    {
+        let document = Doc::Otio;
+        let mut report = Report::default();
+        let text = interchange::write(event, &event.sequences[0], document, &mut report).unwrap();
+        let read = interchange::read(&text, document, "Read", &mut Library::new("Read"), &mut report).unwrap();
+        let placed = read.sequences[0].placed();
+        let got = placed.iter().find(|placed| placed.node.name == name).unwrap().node;
+        assert_eq!((got.placement, got.crop), (wrote.placement, wrote.crop), "{document:?}");
+        assert_eq!((got.fade_in, got.fade_out, got.dissolve), (wrote.fade_in, wrote.fade_out, wrote.dissolve), "{document:?}");
+        // A document that asks for what no edit would allow is read without it.
+        let bad = text.replace("0.125", "7.5");
+        assert_ne!(bad, text);
+        let read = interchange::read(&bad, document, "Read", &mut Library::new("Read"), &mut report).unwrap();
+        let placed = read.sequences[0].placed();
+        assert_eq!(placed.iter().find(|placed| placed.node.name == name).unwrap().node.crop, cutcraft_doc::Crop::default(), "{document:?}");
+    }
+}

@@ -67,7 +67,7 @@ CutCraft is a video editor: a Cargo workspace (edition 2024, resolver 3).
 
 - `crates/cutcraft-doc`: the document (library, events, media, trackless sequences), every edit as an `Edit` value, undo history, and FCPXML and OpenTimelineIO interchange through `craft-timeline`. No GUI and no file access.
 - `crates/cutcraft-media`: reading media files: what one holds (`probe`) and its pictures (`Movie`), over `craft-media` and `craft-video`. Its file trials need `CUTCRAFT_TEST_MOVIE` set to a short MP4 whose picture changes; without it they do nothing.
-- `crates/cutcraft-render`: the frame a sequence shows at a time (`Renderer`) and movie export (`export`). The window's preview and the CLI both use it. Its file trials read `CUTCRAFT_TEST_MOVIE` too.
+- `crates/cutcraft-render`: the frame a sequence shows at a time (`Renderer`), its sound (`Renderer::mix`), titles as pictures (`text`) and movie export (`export`). The window's preview and the CLI both use it. Its file trials read `CUTCRAFT_TEST_MOVIE` too.
 - `apps/cutcraft-cli`: the command line. Everything the window does is an `Edit` or a library change the CLI can also make.
 - `apps/cutcraft`: the window, on the Craft framework (`craft`, feature `ui-app`).
 - **Clean room:** [docs/clean-room.md](docs/clean-room.md). No one who writes code here opens, runs, disassembles or reads the install of any proprietary editor.

@@ -95,6 +95,55 @@ pub struct Marker {
     pub name: String,
 }
 
+/// Where a node's picture sits in the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Placement {
+    /// How far the picture's centre is right of the frame's, in frame widths.
+    pub x: f64,
+    /// How far the picture's centre is below the frame's, in frame heights.
+    pub y: f64,
+    /// 1 is the largest size that fits inside the frame.
+    pub scale: f64,
+    /// Degrees clockwise.
+    pub rotation: f64,
+}
+
+impl Placement {
+    /// Whether every part is a number in the range an edit takes.
+    pub fn is_valid(&self) -> bool {
+        [self.x, self.y, self.scale, self.rotation].iter().all(|value| value.is_finite())
+            && self.x.abs() <= 10.0
+            && self.y.abs() <= 10.0
+            && (0.01..=100.0).contains(&self.scale)
+    }
+}
+
+impl Crop {
+    /// Whether each side is a part of the picture and some of the picture is left.
+    pub fn is_valid(&self) -> bool {
+        [self.left, self.top, self.right, self.bottom].iter().all(|side| side.is_finite() && (0.0..1.0).contains(side))
+            && self.left + self.right < 1.0
+            && self.top + self.bottom < 1.0
+    }
+}
+
+impl Default for Placement {
+    fn default() -> Placement {
+        Placement { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0 }
+    }
+}
+
+/// How much of a node's picture is cut away at each side, as a part of its width or height.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Crop {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Node {
@@ -109,6 +158,20 @@ pub struct Node {
     /// What the node is in the mix ("dialogue", "music", "titles"): a free label to sort and export by.
     #[serde(default)]
     pub role: String,
+    #[serde(default)]
+    pub placement: Placement,
+    #[serde(default)]
+    pub crop: Crop,
+    /// How long the node takes to come up from nothing at its start, picture and sound.
+    #[serde(default)]
+    pub fade_in: Tick,
+    /// How long the node takes to go down to nothing at its end.
+    #[serde(default)]
+    pub fade_out: Tick,
+    /// How long the node before this one on the spine takes to dissolve into this one. The dissolve is centred
+    /// on the cut, so each node plays half of it past its own edge. Zero is a plain cut.
+    #[serde(default)]
+    pub dissolve: Tick,
     #[serde(default)]
     pub markers: Vec<Marker>,
     /// Nodes that play with this one. Only spine nodes have any.
@@ -128,6 +191,11 @@ impl Node {
             gain_db: 0.0,
             opacity: 1.0,
             role: String::new(),
+            placement: Placement::default(),
+            crop: Crop::default(),
+            fade_in: Tick::ZERO,
+            fade_out: Tick::ZERO,
+            dissolve: Tick::ZERO,
             markers: Vec::new(),
             attached: Vec::new(),
         }
@@ -260,6 +328,30 @@ impl Sequence {
         out
     }
 
+    /// Every node with the stretch of time it is seen and heard in. That is longer than the node itself where it
+    /// dissolves from or into its neighbour on the spine.
+    pub fn spans(&self) -> Vec<Span<'_>> {
+        let half = |index: usize| -> Tick {
+            let (Some(node), Some(before)) = (self.spine.get(index), index.checked_sub(1).and_then(|before| self.spine.get(before))) else {
+                return Tick::ZERO;
+            };
+            let half = Tick(node.dissolve.0.max(0) / 2);
+            self.format.rate.snap_nearest(half).min(node.duration).min(before.duration)
+        };
+        let mut out = Vec::new();
+        let mut start = Tick::ZERO;
+        for (index, node) in self.spine.iter().enumerate() {
+            let (lead, tail) = (half(index), half(index + 1));
+            out.push(Span { start, lane: 0, node, from: start - lead, until: start + node.duration + tail, lead: lead + lead, tail: tail + tail });
+            for attached in &node.attached {
+                let (start, node) = (start + attached.offset, &attached.node);
+                out.push(Span { start, lane: attached.lane, node, from: start, until: start + node.duration, lead: Tick::ZERO, tail: Tick::ZERO });
+            }
+            start += node.duration;
+        }
+        out
+    }
+
     pub(crate) fn take_id(&mut self) -> NodeId {
         self.next_node = self.next_node.max(1);
         let id = NodeId(self.next_node);
@@ -274,6 +366,47 @@ pub struct Placed<'a> {
     pub start: Tick,
     pub lane: i32,
     pub node: &'a Node,
+}
+
+/// A node with the stretch of time it is seen and heard in.
+#[derive(Clone, Copy, Debug)]
+pub struct Span<'a> {
+    /// Where the node itself starts.
+    pub start: Tick,
+    pub lane: i32,
+    pub node: &'a Node,
+    /// The first moment the node is seen: before `start` by half of a dissolve into it.
+    pub from: Tick,
+    /// The moment the node is gone: after its end by half of a dissolve out of it.
+    pub until: Tick,
+    /// The length of the dissolve into the node, which starts at `from`.
+    pub lead: Tick,
+    /// The length of the dissolve out of the node, which ends at `until`.
+    pub tail: Tick,
+}
+
+impl Span<'_> {
+    /// How much of the node's picture and of its sound there is at `time`, each 0 to 1, or `None` outside the span.
+    ///
+    /// A dissolve brings the picture in over the node before, which stays whole beneath it, so only the sound of
+    /// the node going out is turned down.
+    pub fn levels(&self, time: Tick) -> Option<(f64, f64)> {
+        self.levels_at(time.seconds())
+    }
+
+    /// [`Span::levels`] at a time in seconds: for sound, whose samples fall between frames.
+    pub fn levels_at(&self, time: f64) -> Option<(f64, f64)> {
+        let (from, until, start) = (self.from.seconds(), self.until.seconds(), self.start.seconds());
+        if time < from || time >= until {
+            return None;
+        }
+        let ramp = |since: f64, length: Tick| if length > Tick::ZERO { (since / length.seconds()).clamp(0.0, 1.0) } else { 1.0 };
+        let end = start + self.node.duration.seconds();
+        let fades = ramp(time - start, self.node.fade_in) * ramp(end - time, self.node.fade_out);
+        let coming = ramp(time - from, self.lead);
+        let going = ramp(until - time, self.tail);
+        Some((coming * fades, coming * going * fades))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

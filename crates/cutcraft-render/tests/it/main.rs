@@ -4,7 +4,9 @@
 
 use std::path::PathBuf;
 
-use cutcraft_doc::{Asset, AssetId, AudioInfo, Content, Edit, Event, Format, FrameRate, MediaLengths, Node, Sequence, Tick, VideoInfo};
+use cutcraft_doc::{
+    Asset, AssetId, AudioInfo, Content, Crop, Edit, Event, Format, FrameRate, MediaLengths, Node, Placement, Sequence, Tick, VideoInfo,
+};
 use cutcraft_media::{Movie, probe};
 use cutcraft_render::{ExportError, Renderer, export};
 
@@ -44,15 +46,10 @@ fn a_frame_says_what_it_could_not_show() {
     let second = Tick::from_seconds_f64(1.0);
     cut.apply(Edit::Append { node: Node::new("Gone", Content::Media { asset: AssetId(1), source_in: Tick::ZERO }, second) }, &MediaLengths::new())
         .unwrap();
-    cut.apply(
-        Edit::Attach { at: Tick::ZERO, lane: 1, node: Node::new("Words", Content::Title { text: "Hello".into() }, second) },
-        &MediaLengths::new(),
-    )
-    .unwrap();
     let frame = Renderer::new().frame(&event, &cut, Tick::ZERO);
     assert_eq!((frame.width, frame.height), (320, 180));
     assert_eq!(light(&frame.rgba), 0, "nothing could be drawn");
-    assert_eq!(frame.notes.len(), 2, "{:?}", frame.notes);
+    assert_eq!(frame.notes.len(), 1, "{:?}", frame.notes);
     // Past the end nothing plays, so nothing is missing.
     assert!(Renderer::new().frame(&event, &cut, second + second).notes.is_empty());
 }
@@ -162,4 +159,66 @@ fn sound_follows_gain_and_enabling_and_goes_into_the_movie() {
     // The movie's sound is as long as its picture, to within a coded block.
     assert!(read.channels[0].len().abs_diff(48_000) < 2048, "{} samples", read.channels[0].len());
     let _ = std::fs::remove_file(&out);
+}
+
+/// The light in the left and the right half of a frame.
+fn halves(frame: &cutcraft_render::Frame) -> (u64, u64) {
+    let mut sides = (0, 0);
+    for (index, pixel) in frame.rgba.as_chunks::<4>().0.iter().enumerate() {
+        let value = u64::from(pixel[0]) + u64::from(pixel[1]) + u64::from(pixel[2]);
+        if (index % frame.width as usize) < frame.width as usize / 2 { sides.0 += value } else { sides.1 += value }
+    }
+    sides
+}
+
+#[test]
+fn a_title_is_drawn_where_it_is_placed_and_fades() {
+    let event = Event::new("Event");
+    let mut cut = sequence(320, 180);
+    let second = Tick::from_seconds_f64(1.0);
+    cut.apply(Edit::Append { node: Node::new("Words", Content::Title { text: "Hello\nthere".into() }, second) }, &MediaLengths::new()).unwrap();
+    let id = cut.spine[0].id;
+    let mut renderer = Renderer::new();
+    let centred = renderer.frame(&event, &cut, Tick::ZERO);
+    assert!(centred.notes.is_empty(), "{:?}", centred.notes);
+    let (left, right) = halves(&centred);
+    assert!(left > 0 && right > 0);
+    assert!(left.abs_diff(right) < left / 2, "a centred title is in both halves alike: {left} and {right}");
+
+    cut.apply(Edit::SetPlacement { id, placement: Placement { x: 0.25, ..Placement::default() } }, &MediaLengths::new()).unwrap();
+    let (left, right) = halves(&renderer.frame(&event, &cut, Tick::ZERO));
+    assert!(right > left * 4, "moved right: {left} and {right}");
+
+    cut.apply(Edit::SetPlacement { id, placement: Placement { scale: 2.0, ..Placement::default() } }, &MediaLengths::new()).unwrap();
+    assert!(light(&renderer.frame(&event, &cut, Tick::ZERO).rgba) > light(&centred.rgba), "larger letters cover more");
+
+    cut.apply(Edit::SetPlacement { id, placement: Placement::default() }, &MediaLengths::new()).unwrap();
+    cut.apply(Edit::SetCrop { id, crop: Crop { right: 0.5, ..Crop::default() } }, &MediaLengths::new()).unwrap();
+    let (left, right) = halves(&renderer.frame(&event, &cut, Tick::ZERO));
+    assert!(left > 0 && right < left / 20, "the right half is cropped away: {left} and {right}");
+
+    cut.apply(Edit::SetCrop { id, crop: Crop::default() }, &MediaLengths::new()).unwrap();
+    cut.apply(Edit::SetFades { id, fade_in: second, fade_out: Tick::ZERO }, &MediaLengths::new()).unwrap();
+    let early = light(&renderer.frame(&event, &cut, Tick::from_seconds_f64(0.25)).rgba);
+    let late = light(&renderer.frame(&event, &cut, Tick::from_seconds_f64(0.75)).rgba);
+    assert!(early > 0 && early < late && late < light(&centred.rgba), "{early}, {late}");
+}
+
+#[test]
+fn a_dissolve_shows_both_nodes_across_the_cut() {
+    let event = Event::new("Event");
+    let mut cut = sequence(320, 180);
+    let second = Tick::from_seconds_f64(1.0);
+    // The second node holds nothing to see, so the light in the frame is how much of the first is left.
+    for (name, text) in [("Words", "Hello"), ("Nothing", " ")] {
+        cut.apply(Edit::Append { node: Node::new(name, Content::Title { text: text.into() }, second) }, &MediaLengths::new()).unwrap();
+    }
+    let mut renderer = Renderer::new();
+    let whole = light(&renderer.frame(&event, &cut, Tick::from_seconds_f64(0.5)).rgba);
+    let after = Tick::from_seconds_f64(1.125);
+    assert_eq!(light(&renderer.frame(&event, &cut, after).rgba), 0, "a cut ends the first node");
+    cut.apply(Edit::SetDissolve { id: cut.spine[1].id, duration: Tick::from_seconds_f64(0.5) }, &MediaLengths::new()).unwrap();
+    assert!(light(&renderer.frame(&event, &cut, after).rgba) > 0, "the first node plays on past the cut");
+    assert_eq!(light(&renderer.frame(&event, &cut, Tick::from_seconds_f64(1.5)).rgba), 0, "and is gone after the dissolve");
+    assert_eq!(light(&renderer.frame(&event, &cut, Tick::from_seconds_f64(0.5)).rgba), whole, "and whole before it");
 }

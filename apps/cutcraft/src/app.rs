@@ -70,7 +70,6 @@ enum ExportNews {
 
 /// What plays at the playhead, for the preview.
 struct Playing {
-    titles: Vec<String>,
     /// One line for each node playing, top lane first.
     lines: Vec<String>,
 }
@@ -175,7 +174,7 @@ impl CutCraft {
 
     /// What plays at the playhead.
     fn playing(&self) -> Playing {
-        let mut playing = Playing { titles: Vec::new(), lines: Vec::new() };
+        let mut playing = Playing { lines: Vec::new() };
         let Some(sequence) = self.sequence() else { return playing };
         let mut nodes: Vec<_> = sequence
             .placed()
@@ -188,12 +187,7 @@ impl CutCraft {
         for placed in nodes {
             let lane = if placed.lane == 0 { "spine".to_string() } else { format!("lane {:+}", placed.lane) };
             match &placed.node.content {
-                Content::Title { text } => {
-                    if placed.lane >= 0 {
-                        playing.titles.push(text.clone());
-                    }
-                    playing.lines.push(format!("{lane}: “{text}”"));
-                }
+                Content::Title { text } => playing.lines.push(format!("{lane}: “{text}”")),
                 _ => playing.lines.push(format!("{lane}: {}", placed.node.name)),
             }
         }
@@ -436,6 +430,53 @@ impl CutCraft {
         if ui.add(egui::Slider::new(&mut opacity, 0.0..=1.0).text("Opacity")).changed() {
             self.edit(Edit::SetOpacity { id, opacity });
         }
+        ui.separator();
+        ui.label("Picture");
+        let mut placement = node.placement;
+        let mut placed = false;
+        placed |= ui.add(egui::Slider::new(&mut placement.x, -1.0..=1.0).text("Across")).changed();
+        placed |= ui.add(egui::Slider::new(&mut placement.y, -1.0..=1.0).text("Down")).changed();
+        placed |= ui.add(egui::Slider::new(&mut placement.scale, 0.05..=4.0).logarithmic(true).text("Size")).changed();
+        placed |= ui.add(egui::Slider::new(&mut placement.rotation, -180.0..=180.0).text("Turn (°)")).changed();
+        if placed {
+            self.edit(Edit::SetPlacement { id, placement });
+        }
+        let mut crop = node.crop;
+        let mut cropped = false;
+        cropped |= ui.add(egui::Slider::new(&mut crop.left, 0.0..=0.95).text("Crop left")).changed();
+        cropped |= ui.add(egui::Slider::new(&mut crop.right, 0.0..=0.95).text("Crop right")).changed();
+        cropped |= ui.add(egui::Slider::new(&mut crop.top, 0.0..=0.95).text("Crop top")).changed();
+        cropped |= ui.add(egui::Slider::new(&mut crop.bottom, 0.0..=0.95).text("Crop bottom")).changed();
+        if cropped {
+            self.edit(Edit::SetCrop { id, crop });
+        }
+        if ui.button("Reset picture").clicked() {
+            self.edit(Edit::SetPlacement { id, placement: Default::default() });
+            self.edit(Edit::SetCrop { id, crop: Default::default() });
+        }
+        ui.separator();
+        ui.label("In and out");
+        let length = node.duration.seconds();
+        let (mut fade_in, mut fade_out) = (node.fade_in.seconds(), node.fade_out.seconds());
+        let mut faded = false;
+        faded |= ui.add(egui::Slider::new(&mut fade_in, 0.0..=length).text("Fade in (s)")).changed();
+        faded |= ui.add(egui::Slider::new(&mut fade_out, 0.0..=length).text("Fade out (s)")).changed();
+        if faded {
+            self.edit(Edit::SetFades { id, fade_in: Tick::from_seconds_f64(fade_in), fade_out: Tick::from_seconds_f64(fade_out) });
+        }
+        let on_spine = self.sequence().is_some_and(|sequence| sequence.spine.iter().skip(1).any(|other| other.id == id));
+        if on_spine {
+            let mut dissolve = node.dissolve.seconds();
+            let slider = egui::Slider::new(&mut dissolve, 0.0..=4.0).text("Dissolve in (s)");
+            if ui
+                .add(slider)
+                .on_hover_text("Dissolve from the node before this one, centred on the cut. Media needs some to spare past the cut.")
+                .changed()
+            {
+                self.edit(Edit::SetDissolve { id, duration: Tick::from_seconds_f64(dissolve) });
+            }
+        }
+        ui.separator();
         let mut role = node.role.clone();
         ui.label("Role");
         if ui.text_edit_singleline(&mut role).changed() {
@@ -487,9 +528,7 @@ impl CutCraft {
                 let frame = self.viewer.renderer.frame_within(event, sequence, time, wide);
                 let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
                 let texture = ui.ctx().load_texture("cutcraft preview", image, egui::TextureOptions::LINEAR);
-                // The window draws titles itself, below.
-                let notes = frame.notes.into_iter().filter(|note| !note.starts_with("the title")).collect();
-                self.viewer.shown = Some((sequence.clone(), time, wide, texture, notes));
+                self.viewer.shown = Some((sequence.clone(), time, wide, texture, frame.notes));
             }
         }
         if let Some((_, _, _, texture, notes)) = &self.viewer.shown {
@@ -497,11 +536,6 @@ impl CutCraft {
             let scale = (rect.width() / size.x).min(rect.height() / size.y);
             let fitted = Rect::from_center_size(rect.center(), size * scale);
             ui.painter().image(texture.id(), fitted, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
-            for (row, title) in playing.titles.iter().enumerate() {
-                let at = pos2(fitted.center().x, fitted.bottom() - 24.0 - 30.0 * row as f32);
-                ui.painter().text(at + vec2(1.0, 1.0), Align2::CENTER_BOTTOM, title, FontId::proportional(24.0), egui::Color32::BLACK);
-                ui.painter().text(at, Align2::CENTER_BOTTOM, title, FontId::proportional(24.0), egui::Color32::WHITE);
-            }
             let mut lines = notes.clone();
             if playing.lines.is_empty() {
                 lines.push("Nothing plays at the playhead.".into());
