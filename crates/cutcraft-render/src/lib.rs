@@ -56,6 +56,7 @@ const DEPTH: usize = 6;
 #[derive(Default)]
 struct Title {
     text: String,
+    style: cutcraft_doc::TitleStyle,
     /// The height of a line, in pixels.
     size: u32,
     /// The picture, and how many characters the font had no letter for. `None` when the text draws nothing.
@@ -244,10 +245,10 @@ impl Renderer {
                 Content::Gap => {}
                 Content::Title { text } => {
                     // A line of a title is a tenth of the frame's height at size 1.
-                    let size = (f64::from(height) / 10.0 * node.placement.scale).round().clamp(4.0, 2000.0) as u32;
+                    let size = (f64::from(height) / 10.0 * placement.scale).round().clamp(4.0, 2000.0) as u32;
                     let title = self.titles.entry(node.id).or_default();
-                    if title.text != *text || title.size != size {
-                        *title = Title { text: text.clone(), size, drawn: text::picture(text, size as f32) };
+                    if title.text != *text || title.size != size || title.style != node.style {
+                        *title = Title { text: text.clone(), size, style: node.style, drawn: text::picture(text, size as f32, node.style) };
                     }
                     if let Some((picture, missing)) = &title.drawn {
                         lay(&mut frame, picture, Size::Own, look);

@@ -1,9 +1,11 @@
-//! Text as a picture: white letters whose alpha is how much of each pixel a letter covers.
+//! Text as a picture: letters of one colour whose alpha is how much of each pixel a letter covers, over a dark
+//! plate if the style asks for one.
 //!
 //! Letters are set one after another from left to right with the font's own advances, each line
 //! centred. There is no shaping yet, so scripts that join or reorder letters do not set correctly,
 //! and a character the font lacks is left out and counted.
 
+use cutcraft_doc::{Align, TitleStyle};
 use cutcraft_media::Picture;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
@@ -75,7 +77,7 @@ impl OutlinePen for Edges {
 
 /// `text` set in lines `size` pixels tall, and how many of its characters the font has no letter for.
 /// `None` when there is nothing to draw.
-pub fn picture(text: &str, size: f32) -> Option<(Picture, usize)> {
+pub fn picture(text: &str, size: f32, style: TitleStyle) -> Option<(Picture, usize)> {
     let font = FontRef::new(epaint_default_fonts::UBUNTU_LIGHT).ok()?;
     let size = size.clamp(4.0, 2000.0);
     let scale = Size::new(size);
@@ -111,7 +113,11 @@ pub fn picture(text: &str, size: f32) -> Option<(Picture, usize)> {
 
     let mut edges = Edges { edges: Vec::new(), start: (0.0, 0.0), at: (0.0, 0.0), origin: (0.0, 0.0) };
     for (row, (glyphs, line_width)) in lines.iter().enumerate() {
-        let left = (width - line_width) / 2.0;
+        let left = match style.align {
+            Align::Left => pad,
+            Align::Centre => (width - line_width) / 2.0,
+            Align::Right => width - pad - line_width,
+        };
         let baseline = pad + metrics.ascent + line_height * row as f32;
         for (glyph, x) in glyphs {
             let Some(outline) = outlines.get(*glyph) else { continue };
@@ -153,8 +159,15 @@ pub fn picture(text: &str, size: f32) -> Option<(Picture, usize)> {
         }
     }
     let mut rgba = Vec::with_capacity(w * h * 4);
+    // The letters lie on a black plate that is `backing` solid: where a letter half covers a pixel, the colour
+    // of the pixel is that much of the letter's.
+    let backing = style.backing.clamp(0.0, 1.0) as f32;
     for value in cover {
-        rgba.extend_from_slice(&[255, 255, 255, (value.clamp(0.0, 1.0) * 255.0).round() as u8]);
+        let letter = value.clamp(0.0, 1.0);
+        let alpha = letter + backing * (1.0 - letter);
+        let share = if alpha > 0.0 { letter / alpha } else { 1.0 };
+        let [red, green, blue] = style.colour.map(|channel| (f32::from(channel) * share).round() as u8);
+        rgba.extend_from_slice(&[red, green, blue, (alpha * 255.0).round() as u8]);
     }
     Some((Picture { width: w as u32, height: h as u32, rgba }, missing))
 }

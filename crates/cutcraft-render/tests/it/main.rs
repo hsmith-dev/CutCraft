@@ -389,3 +389,33 @@ fn a_sequence_plays_inside_another_and_follows_its_changes() {
     assert!(!renderer.frame(&event, &event.sequences[1], at).notes.is_empty());
     assert!(!renderer.mix(&event, &event.sequences[1], 0, 1000).notes.is_empty());
 }
+
+#[test]
+fn a_title_takes_its_colour_side_and_plate() {
+    use cutcraft_doc::{Align, TitleStyle};
+    let event = Event::new("Event");
+    let mut cut = sequence(320, 180);
+    let second = Tick::from_seconds_f64(1.0);
+    // A long line over a short one: the short one shows which side the lines are set against.
+    cut.apply(Edit::Append { node: Node::new("Words", Content::Title { text: "HHHHHHHHHHHH\nH".into() }, second) }, &MediaLengths::new()).unwrap();
+    let id = cut.spine[0].id;
+    let mut renderer = Renderer::new();
+    let mut with = |cut: &mut Sequence, style: TitleStyle| {
+        cut.apply(Edit::SetTitleStyle { id, style }, &MediaLengths::new()).unwrap();
+        renderer.frame(&event, cut, Tick::ZERO)
+    };
+    let (left, right) = halves(&with(&mut cut, TitleStyle { align: Align::Left, ..TitleStyle::default() }));
+    assert!(left > right, "set left: {left}, {right}");
+    let (left, right) = halves(&with(&mut cut, TitleStyle { align: Align::Right, ..TitleStyle::default() }));
+    assert!(right > left, "set right: {left}, {right}");
+    let [red, green, blue] = channels(&with(&mut cut, TitleStyle { colour: [255, 128, 0], ..TitleStyle::default() }));
+    assert!(red > green && green > blue && blue == 0, "orange letters: {red}, {green}, {blue}");
+
+    // A plate hides what is under the title around its letters.
+    let over = Node::new("Over", Content::Title { text: ".".into() }, second);
+    cut.apply(Edit::Attach { at: Tick::ZERO, lane: 1, node: over }, &MediaLengths::new()).unwrap();
+    let over = cut.spine[0].attached[0].node.id;
+    let open = light(&renderer.frame(&event, &cut, Tick::ZERO).rgba);
+    cut.apply(Edit::SetTitleStyle { id: over, style: TitleStyle { backing: 1.0, ..TitleStyle::default() } }, &MediaLengths::new()).unwrap();
+    assert!(light(&renderer.frame(&event, &cut, Tick::ZERO).rgba) < open);
+}

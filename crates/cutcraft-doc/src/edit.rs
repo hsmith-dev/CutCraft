@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 use craft_time::Tick;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AssetId, Attached, Colour, Content, Crop, Keyframe, Marker, Node, NodeId, Place, Placement, SPEEDS, Sequence, Transition};
+use crate::model::{
+    AssetId, Attached, Colour, Content, Crop, Keyframe, Marker, Node, NodeId, Place, Placement, SPEEDS, Sequence, TitleStyle, Transition,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -150,6 +152,11 @@ pub enum Edit {
     SetTitle {
         id: NodeId,
         text: String,
+    },
+    /// Choose the colour of a title's letters, the side its lines are set against, and the plate behind them.
+    SetTitleStyle {
+        id: NodeId,
+        style: TitleStyle,
     },
     /// Mark the node at `offset` from its start.
     AddMarker {
@@ -645,6 +652,16 @@ impl Sequence {
                 Content::Title { text: old } => *old = text,
                 _ => return Err(EditError::WrongPlace),
             },
+            Edit::SetTitleStyle { id, style } => {
+                let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;
+                if !matches!(node.content, Content::Title { .. }) {
+                    return Err(EditError::WrongPlace);
+                }
+                if !style.is_valid() {
+                    return Err(EditError::BadValue);
+                }
+                node.style = style;
+            }
             Edit::SetTransition { id, transition } => {
                 let index = self.spine.iter().position(|node| node.id == id).ok_or(if self.node(id).is_some() {
                     EditError::WrongPlace

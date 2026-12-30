@@ -91,6 +91,39 @@ pub enum Content {
     Title { text: String },
 }
 
+/// Which side the lines of a title are set against.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Align {
+    Left,
+    #[default]
+    Centre,
+    Right,
+}
+
+/// How a title's letters look.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TitleStyle {
+    /// Red, green and blue of the letters.
+    pub colour: [u8; 3],
+    pub align: Align,
+    /// How solid the dark plate behind the letters is, 0 for none to 1.
+    pub backing: f64,
+}
+
+impl Default for TitleStyle {
+    fn default() -> TitleStyle {
+        TitleStyle { colour: [255; 3], align: Align::Centre, backing: 0.0 }
+    }
+}
+
+impl TitleStyle {
+    pub fn is_valid(&self) -> bool {
+        self.backing.is_finite() && (0.0..=1.0).contains(&self.backing)
+    }
+}
+
 /// How a node on the spine comes in over the node before it, for as long as its `dissolve`. The sound of the two
 /// always crosses evenly.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,6 +270,9 @@ pub struct Node {
     pub crop: Crop,
     #[serde(default)]
     pub colour: Colour,
+    /// How the letters look, for a title.
+    #[serde(default)]
+    pub style: TitleStyle,
     /// How fast the node's media plays: 2 plays it in half the time. Media only.
     #[serde(default = "usual_speed")]
     pub speed: f64,
@@ -331,6 +367,7 @@ impl Node {
             placement: Placement::default(),
             crop: Crop::default(),
             colour: Colour::default(),
+            style: TitleStyle::default(),
             speed: 1.0,
             fade_in: Tick::ZERO,
             fade_out: Tick::ZERO,

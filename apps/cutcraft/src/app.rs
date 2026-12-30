@@ -15,7 +15,7 @@ use craft::ui::shell::app::ShellApp;
 use craft_timeline::Report;
 use cutcraft_doc::interchange::{self, Document as TimelineDocument};
 use cutcraft_doc::{
-    Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Event, Format, Keyframe, Library, Node, NodeId, Sequence, SequenceRef, Tick,
+    Align, Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Event, Format, Keyframe, Library, Node, NodeId, Sequence, SequenceRef, Tick,
     Transition, VideoInfo,
 };
 use cutcraft_render::Renderer;
@@ -669,6 +669,19 @@ impl CutCraft {
             if ui.text_edit_multiline(&mut text).changed() {
                 self.edit(Edit::SetTitle { id, text });
             }
+            let mut style = node.style;
+            ui.horizontal_wrapped(|ui| {
+                let mut changed = ui.color_edit_button_srgb(&mut style.colour).on_hover_text("The colour of the letters").changed();
+                for (align, name) in [(Align::Left, "Left"), (Align::Centre, "Centre"), (Align::Right, "Right")] {
+                    changed |= ui.selectable_value(&mut style.align, align, name).changed();
+                }
+                if changed {
+                    self.edit(Edit::SetTitleStyle { id, style });
+                }
+            });
+            if ui.add(egui::Slider::new(&mut style.backing, 0.0..=1.0).text("Plate")).on_hover_text("A dark plate behind the letters").changed() {
+                self.edit(Edit::SetTitleStyle { id, style });
+            }
         }
         let mut enabled = node.enabled;
         if ui.checkbox(&mut enabled, "Plays").changed() {
@@ -723,15 +736,31 @@ impl CutCraft {
                 }
             }
         });
-        let mut crop = node.crop;
-        let mut cropped = false;
-        cropped |= ui.add(egui::Slider::new(&mut crop.left, 0.0..=0.95).text("Crop left")).changed();
-        cropped |= ui.add(egui::Slider::new(&mut crop.right, 0.0..=0.95).text("Crop right")).changed();
-        cropped |= ui.add(egui::Slider::new(&mut crop.top, 0.0..=0.95).text("Crop top")).changed();
-        cropped |= ui.add(egui::Slider::new(&mut crop.bottom, 0.0..=0.95).text("Crop bottom")).changed();
-        if cropped {
-            self.edit(Edit::SetCrop { id, crop });
-        }
+        egui::CollapsingHeader::new("Crop").show(ui, |ui| {
+            let mut crop = node.crop;
+            let mut cropped = false;
+            cropped |= ui.add(egui::Slider::new(&mut crop.left, 0.0..=0.95).text("Crop left")).changed();
+            cropped |= ui.add(egui::Slider::new(&mut crop.right, 0.0..=0.95).text("Crop right")).changed();
+            cropped |= ui.add(egui::Slider::new(&mut crop.top, 0.0..=0.95).text("Crop top")).changed();
+            cropped |= ui.add(egui::Slider::new(&mut crop.bottom, 0.0..=0.95).text("Crop bottom")).changed();
+            if cropped {
+                self.edit(Edit::SetCrop { id, crop });
+            }
+        });
+        egui::CollapsingHeader::new("Colour").show(ui, |ui| {
+            let mut colour = node.colour;
+            let mut coloured = false;
+            coloured |= ui.add(egui::Slider::new(&mut colour.exposure, -4.0..=4.0).text("Exposure (stops)")).changed();
+            coloured |= ui.add(egui::Slider::new(&mut colour.contrast, 0.0..=2.0).text("Contrast")).changed();
+            coloured |= ui.add(egui::Slider::new(&mut colour.saturation, 0.0..=2.0).text("Saturation")).changed();
+            coloured |= ui.add(egui::Slider::new(&mut colour.warmth, -1.0..=1.0).text("Warmth")).changed();
+            if coloured {
+                self.edit(Edit::SetColour { id, colour });
+            }
+            if ui.button("Reset colour").clicked() {
+                self.edit(Edit::SetColour { id, colour: Default::default() });
+            }
+        });
         ui.separator();
         ui.label("In and out");
         let length = node.duration.seconds();
@@ -778,20 +807,6 @@ impl CutCraft {
             {
                 self.edit(Edit::SetSpeed { id, speed });
             }
-        }
-        ui.separator();
-        ui.label("Colour");
-        let mut colour = node.colour;
-        let mut coloured = false;
-        coloured |= ui.add(egui::Slider::new(&mut colour.exposure, -4.0..=4.0).text("Exposure (stops)")).changed();
-        coloured |= ui.add(egui::Slider::new(&mut colour.contrast, 0.0..=2.0).text("Contrast")).changed();
-        coloured |= ui.add(egui::Slider::new(&mut colour.saturation, 0.0..=2.0).text("Saturation")).changed();
-        coloured |= ui.add(egui::Slider::new(&mut colour.warmth, -1.0..=1.0).text("Warmth")).changed();
-        if coloured {
-            self.edit(Edit::SetColour { id, colour });
-        }
-        if ui.button("Reset colour").clicked() {
-            self.edit(Edit::SetColour { id, colour: Default::default() });
         }
         ui.separator();
         ui.horizontal_wrapped(|ui| {
@@ -1381,7 +1396,7 @@ mod tests {
                 println!("AFTER {:>6.0} {:>6.0}  {text:?}", at.x, at.y);
             }
         }
-        assert!(has(&after, "Fade in") && has(&after, "Crop left"));
+        assert!(has(&after, "Fade in") && has(&after, "Crop") && has(&after, "Colour"));
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
         let outside: Vec<_> = after.iter().filter(|(at, text)| !text.trim().is_empty() && !screen.contains(*at)).collect();
         assert!(outside.is_empty(), "written outside the window: {outside:?}");

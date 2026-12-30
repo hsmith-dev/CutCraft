@@ -23,10 +23,10 @@ use craft_timeline::interchange::{
 use craft_timeline::{ExportOptions, FcpxmlVersion, Format as DocFormat, ImportOptions, Report};
 
 use crate::edit::{Edit, MediaLengths};
-use crate::model::Transition;
 use crate::model::{
     Asset, AssetId, AudioInfo, Colour, Content, Crop, Event, Format, Keyframe, Library, Marker, Node, Placement, Sequence, VideoInfo,
 };
+use crate::model::{TitleStyle, Transition};
 
 /// The name CutCraft's own data goes under in documents that can carry it.
 const NAMESPACE: &str = "cutcraft";
@@ -83,6 +83,8 @@ struct Extra {
     dissolve: Tick,
     #[serde(default, skip_serializing_if = "is_dissolve")]
     transition: Transition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    style: Option<TitleStyle>,
 }
 
 fn is_dissolve(transition: &Transition) -> bool {
@@ -109,6 +111,7 @@ fn extra_of(node: &Node) -> Option<String> {
         fade_out: node.fade_out,
         dissolve: node.dissolve,
         transition: node.transition,
+        style: (node.style != TitleStyle::default()).then_some(node.style),
     };
     let text = serde_json::to_string(&extra).ok()?;
     (text != "{}").then_some(text)
@@ -356,6 +359,7 @@ fn node_of(project: &Project, clip: &TrackItem, assets: &BTreeMap<ItemId, AssetI
     }
     node.dissolve = extra.dissolve.clamp(Tick::ZERO, node.duration);
     node.transition = extra.transition;
+    node.style = extra.style.filter(TitleStyle::is_valid).unwrap_or_default();
     node.markers = clip
         .markers
         .iter()
