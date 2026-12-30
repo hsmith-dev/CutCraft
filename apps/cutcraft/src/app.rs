@@ -898,6 +898,22 @@ impl CutCraft {
                 self.playhead = Tick::ZERO;
                 self.running = false;
             }
+            // How loud each side is now, as a bar and as a number: 60 dB of room below full.
+            if let Some(speaker) = &self.speaker {
+                let (left, right) = speaker.levels();
+                let loudest = left.max(right);
+                let (bars, _) = ui.allocate_exact_size(vec2(90.0, 14.0), Sense::hover());
+                ui.painter().rect_filled(bars, CornerRadius::same(2), ui.visuals().extreme_bg_color);
+                for (index, level) in [left, right].into_iter().enumerate() {
+                    let part = ((20.0 * level.max(1.0e-6).log10() + 60.0) / 60.0).clamp(0.0, 1.0);
+                    let top = bars.top() + 2.0 + index as f32 * 6.0;
+                    let bar = Rect::from_min_size(pos2(bars.left() + 2.0, top), vec2((bars.width() - 4.0) * part, 4.0));
+                    ui.painter().rect_filled(bar, CornerRadius::ZERO, ui.visuals().text_color());
+                }
+                let reading = if loudest > 1.0e-3 { format!("{:.0} dB", 20.0 * loudest.log10()) } else { "quiet".to_string() };
+                ui.label(reading).on_hover_text("The loudest of the sound being heard now, left over right; 0 dB is full");
+                ui.ctx().request_repaint();
+            }
             if ui.checkbox(&mut self.scope, "Scope").on_hover_text("Show the waveform of the frame at the playhead").changed() {
                 // The frame on screen is asked for again, to draw its waveform or to let it go.
                 self.viewer.shown = None;

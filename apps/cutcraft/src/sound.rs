@@ -6,7 +6,7 @@
 //! is read.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -23,6 +23,8 @@ struct Shared {
     queue: Mutex<VecDeque<f32>>,
     /// Frames the speakers have taken from the queue.
     heard: AtomicU64,
+    /// The loudest sample, left and right, in what the speakers took last: the bits of an `f32`, full scale at 1.
+    peak: [AtomicU32; 2],
     /// Everything up to the end of the sequence has been queued.
     ended: AtomicBool,
     stop: AtomicBool,
@@ -55,29 +57,7 @@ impl Speaker {
 
         let taking = Arc::clone(&shared);
         let stream = device
-            .build_output_stream(
-                config,
-                move |out: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                    let mut queue = taking.queue.lock().unwrap_or_else(PoisonError::into_inner);
-                    let mut heard = 0;
-                    for frame in out.chunks_mut(channels) {
-                        frame.fill(0.0);
-                        if queue.len() < 2 {
-                            continue;
-                        }
-                        let (left, right) = (queue.pop_front().unwrap_or(0.0), queue.pop_front().unwrap_or(0.0));
-                        match frame {
-                            [only] => *only = (left + right) / 2.0,
-                            [first, second, ..] => (*first, *second) = (left, right),
-                            [] => {}
-                        }
-                        heard += 1;
-                    }
-                    taking.heard.fetch_add(heard, Ordering::Relaxed);
-                },
-                |_| {},
-                None,
-            )
+            .build_output_stream(config, move |out: &mut [f32], _: &cpal::OutputCallbackInfo| take(&taking, out, channels), |_| {}, None)
             .map_err(|error| error.to_string())?;
 
         let feeding = Arc::clone(&shared);
@@ -90,6 +70,12 @@ impl Speaker {
     /// The time in the sequence that is being heard now.
     pub fn time(&self) -> Tick {
         self.from + Tick::from_seconds_f64(self.shared.heard.load(Ordering::Relaxed) as f64 / f64::from(self.rate))
+    }
+
+    /// How loud what is being heard now is, left and right: the loudest sample, full scale at 1.
+    pub fn levels(&self) -> (f32, f32) {
+        let [left, right] = &self.shared.peak;
+        (f32::from_bits(left.load(Ordering::Relaxed)), f32::from_bits(right.load(Ordering::Relaxed)))
     }
 
     /// Whether the sequence has been heard to its end.
@@ -107,6 +93,30 @@ impl Drop for Speaker {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
     }
+}
+
+/// Fills what the speakers ask for from the queue, `channels` samples to a frame, with silence where the queue has
+/// run out, and keeps count of the frames heard and how loud they were.
+fn take(shared: &Shared, out: &mut [f32], channels: usize) {
+    let mut queue = shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+    let (mut heard, mut peak) = (0, (0.0f32, 0.0f32));
+    for frame in out.chunks_mut(channels.max(1)) {
+        frame.fill(0.0);
+        if queue.len() < 2 {
+            continue;
+        }
+        let (left, right) = (queue.pop_front().unwrap_or(0.0), queue.pop_front().unwrap_or(0.0));
+        match frame {
+            [only] => *only = (left + right) / 2.0,
+            [first, second, ..] => (*first, *second) = (left, right),
+            [] => {}
+        }
+        peak = (peak.0.max(left.abs()), peak.1.max(right.abs()));
+        heard += 1;
+    }
+    shared.heard.fetch_add(heard, Ordering::Relaxed);
+    shared.peak[0].store(peak.0.to_bits(), Ordering::Relaxed);
+    shared.peak[1].store(peak.1.to_bits(), Ordering::Relaxed);
 }
 
 /// Mixes `sequence` from `from` to its end, keeping about half a second queued ahead of the speakers.
@@ -156,6 +166,24 @@ mod tests {
     use cutcraft_doc::{Content, Edit, Format, FrameRate, MediaLengths, Node};
 
     use super::*;
+
+    /// What the speakers take is what was queued, counted, with its loudest sample kept for the meters; and
+    /// silence, not counted, once the queue is empty.
+    #[test]
+    fn the_speakers_take_the_queue_and_say_how_loud_it_was() {
+        let shared = Shared::default();
+        shared.queue.lock().unwrap().extend([0.25, -0.5, 0.125, 0.25]);
+        let mut out = [1.0f32; 8];
+        take(&shared, &mut out, 2);
+        assert_eq!(out, [0.25, -0.5, 0.125, 0.25, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(shared.heard.load(Ordering::Relaxed), 2);
+        let peak = shared.peak.each_ref().map(|side| f32::from_bits(side.load(Ordering::Relaxed)));
+        assert_eq!(peak, [0.25, 0.5]);
+        // With nothing left there is nothing on the meters.
+        take(&shared, &mut out, 2);
+        assert_eq!(shared.heard.load(Ordering::Relaxed), 2);
+        assert_eq!(shared.peak.each_ref().map(|side| side.load(Ordering::Relaxed)), [0, 0]);
+    }
 
     /// The playhead follows the count of frames heard, so the feeder must queue as many frames as the speakers
     /// play in the sequence's length, whatever their rate.
