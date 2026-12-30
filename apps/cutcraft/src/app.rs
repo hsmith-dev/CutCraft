@@ -1549,6 +1549,28 @@ impl CutCraft {
                     }
                 });
             }
+            // The tone curve: five points, none below the one before, and the line through them drawn beside.
+            ui.horizontal(|ui| {
+                ui.label("Curve").on_hover_text("How light what is black, a quarter, a half and three quarters light, and white becomes");
+                let (graph, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
+                let visuals = ui.visuals();
+                ui.painter().rect_stroke(graph, CornerRadius::ZERO, visuals.widgets.noninteractive.bg_stroke, StrokeKind::Inside);
+                let point =
+                    |tone: f64| pos2(graph.left() + tone as f32 * graph.width(), graph.bottom() - colour.curved(tone) as f32 * graph.height());
+                let line: Vec<egui::Pos2> = (0..=22).map(|step| point(f64::from(step) / 22.0)).collect();
+                ui.painter().add(egui::Shape::line(line, Stroke::new(1.5, visuals.text_color())));
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        for index in 0..5 {
+                            let low = if index == 0 { 0.0 } else { colour.curve[index - 1] };
+                            let high = if index == 4 { 1.0 } else { colour.curve[index + 1] };
+                            let name = ["Black", "Quarter", "Half", "Three quarters", "White"][index];
+                            let value = egui::DragValue::new(&mut colour.curve[index]).range(low..=high).speed(0.005).fixed_decimals(2);
+                            coloured |= ui.add(value).on_hover_text(format!("{name}: how light it becomes, 0 to 1")).changed();
+                        }
+                    });
+                });
+            });
             // The event's colour looks: the node is put through one of them, or none, after the settings above.
             let looks: Vec<(u32, String)> = self
                 .document

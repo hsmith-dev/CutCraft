@@ -951,6 +951,9 @@ fn a_node_put_through_a_colour_look_shows_what_the_look_makes_of_its_colours() {
     let (half, _) = with(&event, &mut cut, Colour { look: Some(look), look_strength: 0.5, ..Colour::default() });
     assert!(near(half[0], red / 2) && near(half[2], red / 2), "{half:?}");
     assert_eq!(with(&event, &mut cut, Colour { look: Some(look), look_strength: 0.0, ..Colour::default() }).0, [red, green, blue]);
+    // The tone curve bends what the letters' colours become: with its top brought down, nothing is lighter than that.
+    let (dimmed, _) = with(&event, &mut cut, Colour { curve: [0.0, 0.2, 0.3, 0.4, 0.5], ..Colour::default() });
+    assert!(near(dimmed[0], red / 2) && dimmed[1] < green && dimmed[2] == 0, "{dimmed:?}");
     // The other settings come first: with no colour left, there is nothing for the look to swap.
     let (grey, _) = with(&event, &mut cut, Colour { look: Some(look), saturation: 0.0, ..Colour::default() });
     assert!(grey[0] == grey[1] && grey[1] == grey[2], "{grey:?}");

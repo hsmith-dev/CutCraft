@@ -460,6 +460,10 @@ pub struct Colour {
     /// decision list. 1 leaves them.
     #[serde(default = "ones")]
     pub highlights: [f64; 3],
+    /// The tone curve: how light what is black, a quarter, a half and three quarters light, and white becomes,
+    /// each from 0 to 1 and none darker than the one before. The tones between follow a smooth line through them.
+    #[serde(default = "straight")]
+    pub curve: [f64; 5],
     /// The event's colour look the picture is put through after all of the above, by its number.
     #[serde(default)]
     pub look: Option<u32>,
@@ -474,6 +478,10 @@ fn ones() -> [f64; 3] {
 
 fn one() -> f64 {
     1.0
+}
+
+fn straight() -> [f64; 5] {
+    Colour::STRAIGHT
 }
 
 /// A colour look: a table that says what each colour becomes, as a `.cube` file holds one. It has `size` steps
@@ -530,6 +538,7 @@ impl Default for Colour {
             shadows: [0.0; 3],
             midtones: ones(),
             highlights: ones(),
+            curve: Colour::STRAIGHT,
             look: None,
             look_strength: 1.0,
         }
@@ -537,6 +546,34 @@ impl Default for Colour {
 }
 
 impl Colour {
+    /// The tone curve that changes nothing.
+    pub const STRAIGHT: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+
+    /// What the tone curve makes of a tone from 0 to 1: a smooth line through its five points that never turns
+    /// back, so a lighter tone never comes out darker.
+    pub fn curved(&self, tone: f64) -> f64 {
+        let place = tone.clamp(0.0, 1.0) * 4.0;
+        let index = (place.floor() as usize).min(3);
+        let part = place - index as f64;
+        let points = self.curve;
+        // The slope at each point: between its two sides, and flat where they disagree or one is flat (Fritsch and
+        // Carlson's way of keeping the line from overshooting).
+        let rise = |at: usize| points[at + 1] - points[at];
+        let slope = |at: usize| match at {
+            0 => rise(0),
+            4 => rise(3),
+            _ if rise(at - 1) * rise(at) <= 0.0 => 0.0,
+            _ => 2.0 * rise(at - 1) * rise(at) / (rise(at - 1) + rise(at)),
+        };
+        let (from, to, out, into) = (points[index], points[index + 1], slope(index), slope(index + 1));
+        let (square, cube) = (part * part, part * part * part);
+        let value = (2.0 * cube - 3.0 * square + 1.0) * from
+            + (cube - 2.0 * square + part) * out
+            + (-2.0 * cube + 3.0 * square) * to
+            + (cube - square) * into;
+        value.clamp(from.min(to), from.max(to))
+    }
+
     /// Whether every part is a number in the range an edit takes.
     pub fn is_valid(&self) -> bool {
         [self.exposure, self.contrast, self.saturation, self.warmth].iter().all(|value| value.is_finite())
@@ -548,6 +585,8 @@ impl Colour {
             && (0.0..=4.0).contains(&self.saturation)
             && self.warmth.abs() <= 1.0
             && (0.0..=1.0).contains(&self.look_strength)
+            && self.curve.iter().all(|point| (0.0..=1.0).contains(point))
+            && self.curve.windows(2).all(|pair| pair[0] <= pair[1])
     }
 }
 

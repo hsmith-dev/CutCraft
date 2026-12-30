@@ -127,7 +127,7 @@ impl Grade {
                 let toned = ((lit - 0.5) * colour.contrast + 0.5).clamp(0.0, 1.0);
                 // Highlights, shadows and midtones as a colour decision list has them: slope, offset, then power.
                 let lifted = (toned * colour.highlights[channel] + colour.shadows[channel]).clamp(0.0, 1.0);
-                *out = (lifted.powf(1.0 / colour.midtones[channel].max(0.01)) * 255.0) as f32;
+                *out = (colour.curved(lifted.powf(1.0 / colour.midtones[channel].max(0.01))) * 255.0) as f32;
             }
         }
         Some(Grade { curves, saturation: colour.saturation })

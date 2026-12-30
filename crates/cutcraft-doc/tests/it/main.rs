@@ -997,3 +997,29 @@ fn a_colour_look_is_read_from_a_table_file_kept_in_its_event_and_taken_off_with_
     assert!(event.remove_look(look_id) && !event.remove_look(look_id));
     assert_eq!(event.sequences[0].spine[0].colour.look, None);
 }
+
+#[test]
+fn a_tone_curve_goes_through_its_points_and_never_turns_back() {
+    use cutcraft_doc::Colour;
+    let straight = Colour::default();
+    for step in 0..=40 {
+        let tone = f64::from(step) / 40.0;
+        assert!((straight.curved(tone) - tone).abs() < 1e-9, "the usual curve changes nothing: {tone}");
+    }
+    // Dark tones held down, light ones pushed up, with a flat stretch between.
+    let bent = Colour { curve: [0.0, 0.1, 0.5, 0.5, 1.0], ..Colour::default() };
+    assert!(bent.is_valid());
+    for (tone, becomes) in [(0.0, 0.0), (0.25, 0.1), (0.5, 0.5), (0.75, 0.5), (1.0, 1.0)] {
+        assert!((bent.curved(tone) - becomes).abs() < 1e-9, "{tone}");
+    }
+    let tones: Vec<f64> = (0..=200).map(|step| bent.curved(f64::from(step) / 200.0)).collect();
+    assert!(tones.windows(2).all(|pair| pair[0] <= pair[1] + 1e-12), "a lighter tone never comes out darker");
+    assert!(tones.iter().all(|tone| (0.0..=1.0).contains(tone)));
+    // A curve that turns back, or leaves 0 to 1, is not one.
+    assert!(!Colour { curve: [0.0, 0.5, 0.4, 0.75, 1.0], ..Colour::default() }.is_valid());
+    assert!(!Colour { curve: [0.0, 0.25, 0.5, 0.75, 1.5], ..Colour::default() }.is_valid());
+    // A library written before there were curves reads with the usual one.
+    let old = serde_json::to_string(&Colour::default()).unwrap().replace("\"curve\":[0.0,0.25,0.5,0.75,1.0],", "");
+    assert!(!old.contains("curve"));
+    assert_eq!(serde_json::from_str::<Colour>(&old).unwrap(), Colour::default());
+}
