@@ -357,7 +357,7 @@ impl Renderer {
                     }
                 }
             };
-            let gain = 10f64.powf(node.gain_db / 20.0) as f32;
+            let steady = node.levels.is_empty().then(|| 10f64.powf(node.gain_db / 20.0) as f32);
             for at in 0..frames {
                 let time = seconds(start + at as u64);
                 if time < node_from || time >= node_until {
@@ -374,6 +374,7 @@ impl Renderer {
                     (Some(a), None) => *a,
                     _ => 0.0,
                 };
+                let gain = steady.unwrap_or_else(|| 10f64.powf(node.gain_at(time - node_start) / 20.0) as f32);
                 mix.left[at] += read(left) * gain * level;
                 mix.right[at] += read(right) * gain * level;
             }

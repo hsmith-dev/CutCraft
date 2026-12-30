@@ -75,6 +75,8 @@ struct Extra {
     colour: Option<Colour>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     keyframes: Vec<Keyframe>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    levels: Vec<crate::model::Level>,
     #[serde(default, skip_serializing_if = "is_zero")]
     fade_in: Tick,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -107,6 +109,7 @@ fn extra_of(node: &Node) -> Option<String> {
         crop: (node.crop != Crop::default()).then_some(node.crop),
         colour: (node.colour != Colour::default()).then_some(node.colour),
         keyframes: node.keyframes.clone(),
+        levels: node.levels.clone(),
         fade_in: node.fade_in,
         fade_out: node.fade_out,
         dissolve: node.dissolve,
@@ -295,8 +298,8 @@ pub fn write(event: &Event, sequence: &Sequence, document: Document, report: &mu
             let node = placed.node;
             let fades = [node.fade_in, node.fade_out, node.dissolve].iter().any(|time| *time > Tick::ZERO);
             let picture = node.placement != Placement::default() || node.crop != Crop::default() || node.colour != Colour::default();
-            if picture || fades || !node.role.is_empty() || !node.keyframes.is_empty() {
-                report.warn(format!("the placement, crop, colour, keyframes, fades, dissolve and role of \"{}\" are not kept", node.name));
+            if picture || fades || !node.role.is_empty() || !node.keyframes.is_empty() || !node.levels.is_empty() {
+                report.warn(format!("the placement, crop, colour, keyframes, levels, fades, dissolve and role of \"{}\" are not kept", node.name));
             }
         }
     }
@@ -354,6 +357,9 @@ fn node_of(project: &Project, clip: &TrackItem, assets: &BTreeMap<ItemId, AssetI
     node.keyframes = extra.keyframes.into_iter().filter(Keyframe::is_valid).collect();
     node.keyframes.sort_by_key(|keyframe| keyframe.offset);
     node.keyframes.dedup_by_key(|keyframe| keyframe.offset);
+    node.levels = extra.levels.into_iter().filter(crate::model::Level::is_valid).collect();
+    node.levels.sort_by_key(|level| level.offset);
+    node.levels.dedup_by_key(|level| level.offset);
     if extra.fade_in >= Tick::ZERO && extra.fade_out >= Tick::ZERO && extra.fade_in.saturating_add(extra.fade_out) <= node.duration {
         (node.fade_in, node.fade_out) = (extra.fade_in, extra.fade_out);
     }

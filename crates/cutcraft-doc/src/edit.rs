@@ -10,7 +10,7 @@ use craft_time::Tick;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    AssetId, Attached, Colour, Content, Crop, Keyframe, Marker, Node, NodeId, Place, Placement, SPEEDS, Sequence, TitleStyle, Transition,
+    AssetId, Attached, Colour, Content, Crop, Keyframe, Level, Marker, Node, NodeId, Place, Placement, SPEEDS, Sequence, TitleStyle, Transition,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +107,16 @@ pub enum Edit {
         keyframe: Keyframe,
     },
     RemoveKeyframe {
+        id: NodeId,
+        offset: Tick,
+    },
+    /// Say how loud the node is at one moment of it. With two or more, the level moves between them. A level
+    /// already at that moment is replaced.
+    SetLevel {
+        id: NodeId,
+        level: Level,
+    },
+    RemoveLevel {
         id: NodeId,
         offset: Tick,
     },
@@ -633,6 +643,10 @@ impl Sequence {
                     keyframe.offset = rate.snap_nearest(Tick((keyframe.offset.0 as f64 * stretch).round() as i64));
                 }
                 node.keyframes.dedup_by_key(|keyframe| keyframe.offset);
+                for level in &mut node.levels {
+                    level.offset = rate.snap_nearest(Tick((level.offset.0 as f64 * stretch).round() as i64));
+                }
+                node.levels.dedup_by_key(|level| level.offset);
                 node.speed = speed;
                 node.duration = duration;
                 node.fade_in = node.fade_in.min(duration);
@@ -691,6 +705,31 @@ impl Sequence {
                 node.keyframes.retain(|other| other.offset != keyframe.offset);
                 node.keyframes.push(keyframe);
                 node.keyframes.sort_by_key(|keyframe| keyframe.offset);
+            }
+            Edit::SetLevel { id, level } => {
+                let level = Level { offset: self.on_grid(level.offset), ..level };
+                let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;
+                if level.offset < Tick::ZERO || level.offset >= node.duration {
+                    return Err(EditError::BadTime);
+                }
+                if !level.is_valid() {
+                    return Err(EditError::BadValue);
+                }
+                if node.levels.contains(&level) {
+                    return Err(EditError::NothingToDo);
+                }
+                node.levels.retain(|other| other.offset != level.offset);
+                node.levels.push(level);
+                node.levels.sort_by_key(|level| level.offset);
+            }
+            Edit::RemoveLevel { id, offset } => {
+                let offset = self.on_grid(offset);
+                let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;
+                let before = node.levels.len();
+                node.levels.retain(|level| level.offset != offset);
+                if node.levels.len() == before {
+                    return Err(EditError::NothingToDo);
+                }
             }
             Edit::RemoveKeyframe { id, offset } => {
                 let offset = self.on_grid(offset);

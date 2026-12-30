@@ -40,7 +40,8 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Sound | The sound of MP4, QuickTime, WAV, AIFF and MP3 media mixed to two channels at the sequence's rate, with gain per node | Built for export (`cutcraft-render`); a file's sound is decoded whole into memory, two hours at most |
 | Sound | Roles for sorting and exporting stems | Free-text label only |
 | Sound | Meters of what is being heard, left and right | Done in the window, as peak level while playing |
-| Sound | Levels that change over time, effects | Not started (fades and dissolves are built, above) |
+| Sound | Levels that change over time | Done: a node keeps levels at moments of it and moves evenly between them, in decibels; they survive cuts, trims and speed changes. Set from the inspector at the playhead, not drawn on the timeline. FCPXML does not keep them |
+| Sound | Effects | Not started |
 | Exchange | FCPXML 1.9–1.11 and OpenTimelineIO, read and written, with a note for everything not carried | Built |
 | Exchange | Edit decision lists, AAF | Not started (`craft-timeline`, `craft-aaf`) |
 | Output | A sequence written as an MP4 file, H.264 picture and AAC sound, from the window (in the background) and the command line | Built: fixed quality |

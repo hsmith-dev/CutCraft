@@ -291,6 +291,8 @@ fn run(cli: Cli) -> Result<(), String> {
                 Edit::SetSpeed { id, speed: 2.0 },
                 Edit::SetKeyframe { id, keyframe: cutcraft_doc::Keyframe { offset: Tick::ZERO, placement: Default::default(), opacity: 1.0 } },
                 Edit::RemoveKeyframe { id, offset: Tick::ZERO },
+                Edit::SetLevel { id, level: cutcraft_doc::Level { offset: second, gain_db: -12.0 } },
+                Edit::RemoveLevel { id, offset: second },
                 Edit::SetFades { id, fade_in: second, fade_out: Tick::ZERO },
                 Edit::SetDissolve { id, duration: second },
                 Edit::SetTransition { id, transition: cutcraft_doc::Transition::Wipe },

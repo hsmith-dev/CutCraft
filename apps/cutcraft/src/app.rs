@@ -15,8 +15,8 @@ use craft::ui::shell::app::ShellApp;
 use craft_timeline::Report;
 use cutcraft_doc::interchange::{self, Document as TimelineDocument};
 use cutcraft_doc::{
-    Align, Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Event, Format, Keyframe, Library, Node, NodeId, Sequence, SequenceRef, Tick,
-    Transition, VideoInfo,
+    Align, Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Event, Format, Keyframe, Level, Library, Node, NodeId, Sequence, SequenceRef,
+    Tick, Transition, VideoInfo,
 };
 use cutcraft_render::Renderer;
 use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -689,13 +689,30 @@ impl CutCraft {
         if ui.checkbox(&mut enabled, "Plays").changed() {
             self.edit(Edit::SetEnabled { id, enabled });
         }
-        let mut gain_db = node.gain_db;
-        if ui.add(egui::Slider::new(&mut gain_db, -96.0..=24.0).text("Gain (dB)")).changed() {
-            self.edit(Edit::SetGain { id, gain_db });
-        }
-        // With keyframes, the sliders show the picture at the playhead and change the keyframe there.
+        // With keyframes or levels, the sliders show the node at the playhead and change what is kept there.
         let offset = self.sequence().and_then(|sequence| Some(sequence.format.rate.snap(self.playhead) - sequence.start_of_node(id)?));
         let inside = offset.filter(|offset| *offset >= Tick::ZERO && *offset < node.duration);
+        let mut gain_db = node.gain_at(offset.unwrap_or(Tick::ZERO).seconds());
+        if ui.add(egui::Slider::new(&mut gain_db, -96.0..=24.0).text("Gain (dB)")).changed() {
+            match (node.levels.is_empty(), inside) {
+                (true, _) => self.edit(Edit::SetGain { id, gain_db }),
+                (false, Some(offset)) => self.edit(Edit::SetLevel { id, level: Level { offset, gain_db } }),
+                (false, None) => self.status = "Move the playhead onto the node to change its level there.".into(),
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            let add = ui.add_enabled(inside.is_some(), egui::Button::new("Add level"));
+            let add = add.on_hover_text("Keeps the gain at the playhead. Between levels the sound gets louder or quieter evenly.");
+            if let (true, Some(offset)) = (add.clicked(), inside) {
+                self.edit(Edit::SetLevel { id, level: Level { offset, gain_db } });
+            }
+            for level in &node.levels {
+                let text = format!("{:.2} s {:+.0} dB ✕", level.offset.seconds(), level.gain_db);
+                if ui.small_button(text).on_hover_text("Remove this level").clicked() {
+                    self.edit(Edit::RemoveLevel { id, offset: level.offset });
+                }
+            }
+        });
         let keyed = !node.keyframes.is_empty();
         let (mut placement, mut opacity) = node.pose_at(offset.unwrap_or(Tick::ZERO));
         let was = (placement, opacity);
@@ -1330,7 +1347,10 @@ impl CutCraft {
             self.timeline(ui);
         });
         egui::Panel::left("cutcraft shelf").resizable(true).default_size(240.0).show(ui, |ui| self.shelf(ui));
-        egui::Panel::right("cutcraft node").resizable(true).default_size(260.0).show(ui, |ui| self.inspector(ui));
+        egui::Panel::right("cutcraft node").resizable(true).default_size(260.0).show(ui, |ui| {
+            // The node's settings are more than the panel is tall: they scroll.
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.inspector(ui));
+        });
         egui::CentralPanel::default().show(ui, |ui| self.preview(ui));
     }
 }
@@ -1411,7 +1431,8 @@ mod tests {
                 println!("AFTER {:>6.0} {:>6.0}  {text:?}", at.x, at.y);
             }
         }
-        assert!(has(&after, "Fade in") && has(&after, "Crop") && has(&after, "Colour"));
+        // The node's settings scroll, so only the first of them are written.
+        assert!(has(&after, "Gain (dB)") && has(&after, "Add level") && has(&after, "Opacity") && has(&after, "Size"));
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
         let outside: Vec<_> = after.iter().filter(|(at, text)| !text.trim().is_empty() && !screen.contains(*at)).collect();
         assert!(outside.is_empty(), "written outside the window: {outside:?}");

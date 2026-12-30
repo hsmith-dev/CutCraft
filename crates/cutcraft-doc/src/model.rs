@@ -162,6 +162,22 @@ impl Keyframe {
     }
 }
 
+/// How loud a node is at one moment of it. Between two the level moves evenly, in decibels; before the first and
+/// after the last it stays.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Level {
+    /// From the node's start.
+    pub offset: Tick,
+    pub gain_db: f64,
+}
+
+impl Level {
+    pub fn is_valid(&self) -> bool {
+        self.offset >= Tick::ZERO && self.gain_db.is_finite() && (-96.0..=24.0).contains(&self.gain_db)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Marker {
@@ -295,6 +311,9 @@ pub struct Node {
     /// `placement` and `opacity`.
     #[serde(default)]
     pub keyframes: Vec<Keyframe>,
+    /// The node's loudness over time, earliest first. While there are any, they stand in place of `gain_db`.
+    #[serde(default)]
+    pub levels: Vec<Level>,
     /// Nodes that play with this one. Only spine nodes have any.
     #[serde(default)]
     pub attached: Vec<Attached>,
@@ -337,9 +356,30 @@ impl Node {
         (placement, between(from.opacity, to.opacity))
     }
 
-    /// Moves the node's start `by` later within its keyframes (earlier, below zero), keeping what the picture does
-    /// at every moment that is left.
+    /// How loud the node is, in decibels, `seconds` after its start.
+    pub fn gain_at(&self, seconds: f64) -> f64 {
+        let (Some(first), Some(last)) = (self.levels.first(), self.levels.last()) else { return self.gain_db };
+        if seconds <= first.offset.seconds() {
+            return first.gain_db;
+        }
+        let Some(pair) = self.levels.windows(2).find(|pair| seconds < pair[1].offset.seconds()) else { return last.gain_db };
+        let (from, to) = (pair[0].offset.seconds(), pair[1].offset.seconds());
+        pair[0].gain_db + (pair[1].gain_db - pair[0].gain_db) * (seconds - from) / (to - from).max(f64::MIN_POSITIVE)
+    }
+
+    /// Moves the node's start `by` later within its keyframes and levels (earlier, below zero), keeping what the
+    /// picture and the sound do at every moment that is left.
     pub(crate) fn shift_keyframes(&mut self, by: Tick) {
+        if !self.levels.is_empty() && by != Tick::ZERO {
+            let gain_db = self.gain_at(by.max(Tick::ZERO).seconds());
+            for level in &mut self.levels {
+                level.offset -= by;
+            }
+            self.levels.retain(|level| level.offset >= Tick::ZERO);
+            if by > Tick::ZERO && self.levels.first().is_none_or(|first| first.offset > Tick::ZERO) {
+                self.levels.insert(0, Level { offset: Tick::ZERO, gain_db });
+            }
+        }
         if self.keyframes.is_empty() || by == Tick::ZERO {
             return;
         }
@@ -375,6 +415,7 @@ impl Node {
             transition: Transition::Dissolve,
             markers: Vec::new(),
             keyframes: Vec::new(),
+            levels: Vec::new(),
             attached: Vec::new(),
         }
     }

@@ -419,3 +419,40 @@ fn a_title_takes_its_colour_side_and_plate() {
     cut.apply(Edit::SetTitleStyle { id: over, style: TitleStyle { backing: 1.0, ..TitleStyle::default() } }, &MediaLengths::new()).unwrap();
     assert!(light(&renderer.frame(&event, &cut, Tick::ZERO).rgba) < open);
 }
+
+#[test]
+fn levels_make_a_node_louder_and_quieter_over_time_and_stay_with_the_sound_through_a_trim() {
+    use cutcraft_doc::Level;
+    let (mut event, mut cut) = with_movie();
+    let path = PathBuf::from(event.assets[0].path.clone().unwrap());
+    event.assets[0].audio = probe(&path).unwrap().sound.map(|(sample_rate, channels)| AudioInfo { sample_rate, channels });
+    let lengths = event.media_lengths();
+    let id = cut.spine[0].id;
+    let mut renderer = Renderer::new();
+    // The node is a second long. Loudness of its first, middle and last tenth.
+    let mut heard = |cut: &Sequence| [0u64, 21_600, 43_200].map(|start| loudness(&renderer.mix(&event, cut, start, 4800).left));
+    let flat = heard(&cut);
+    // Silent at the start, as loud as it was at the end.
+    let half = Tick::from_seconds_f64(0.5);
+    let end = Tick::from_seconds_f64(1.0) - Tick::from_seconds_f64(1.0 / 24.0);
+    cut.apply(Edit::SetLevel { id, level: Level { offset: Tick::ZERO, gain_db: -96.0 } }, &lengths).unwrap();
+    cut.apply(Edit::SetLevel { id, level: Level { offset: end, gain_db: 0.0 } }, &lengths).unwrap();
+    let rising = heard(&cut);
+    assert!(rising[0] < rising[1] && rising[1] < rising[2], "{rising:?}");
+    assert!(rising[0] < flat[0] / 1000.0 && rising[2] > flat[2] / 2.0, "{rising:?} of {flat:?}");
+
+    // With the first half trimmed off, the node starts as loud as its middle was, and the gain setting is not used.
+    let middle = cut.spine[0].gain_at(0.5);
+    cut.apply(Edit::Trim { id, edge: cutcraft_doc::Edge::Start, delta: half }, &lengths).unwrap();
+    assert!((cut.spine[0].gain_at(0.0) - middle).abs() < 0.01 && cut.spine[0].gain_at(10.0) == 0.0);
+    cut.apply(Edit::SetGain { id, gain_db: -96.0 }, &lengths).unwrap();
+    assert!(loudness(&renderer.mix(&event, &cut, 19_200, 4800).left) > 0.0);
+
+    // A level is kept inside the node, and removing the last ones gives the gain setting back.
+    cut.apply(Edit::SetLevel { id, level: Level { offset: Tick::from_seconds_f64(3.0), gain_db: 0.0 } }, &lengths).unwrap_err();
+    cut.apply(Edit::SetLevel { id, level: Level { offset: Tick::ZERO, gain_db: 100.0 } }, &lengths).unwrap_err();
+    for level in cut.spine[0].levels.clone() {
+        cut.apply(Edit::RemoveLevel { id, offset: level.offset }, &lengths).unwrap();
+    }
+    assert_eq!(cut.spine[0].gain_at(0.2), -96.0);
+}
