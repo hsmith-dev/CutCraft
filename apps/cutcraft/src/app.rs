@@ -74,6 +74,8 @@ pub struct CutCraft {
     /// Which of [`MOVIES`] the movie is written as.
     movie_kind: usize,
     exporting: Option<Exporting>,
+    /// The loudness of a sequence being measured on another thread: its name, and where the answer comes.
+    measuring: Option<(String, std::sync::mpsc::Receiver<Option<cutcraft_render::Loudness>>)>,
     viewer: Viewer,
     /// The scope the preview shows beside the picture, if any.
     scope: Option<Scope>,
@@ -400,6 +402,7 @@ impl CutCraft {
             movie_path: String::new(),
             movie_kind: 0,
             exporting: None,
+            measuring: None,
             viewer: Viewer::default(),
             marked: Default::default(),
             find: String::new(),
@@ -618,6 +621,37 @@ impl CutCraft {
         self.exporting = Some(Exporting { path, news, done: 0, of: 0 });
     }
 
+    /// Starts measuring how loud the sequence is, heard whole, on a thread of its own.
+    fn measure_loudness(&mut self, context: &egui::Context) {
+        let library = self.document.library();
+        let (Some(event), Some(sequence)) = (library.events.get(self.at.event).cloned(), library.sequence(self.at).cloned()) else { return };
+        let (send, answer) = std::sync::mpsc::channel();
+        let context = context.clone();
+        self.status = format!("Measuring how loud \"{}\" is…", sequence.name);
+        self.measuring = Some((sequence.name.clone(), answer));
+        std::thread::spawn(move || {
+            let _ = send.send(cutcraft_render::loudness(&event, &sequence, |_, _| true));
+            context.request_repaint();
+        });
+    }
+
+    /// Takes the loudness that was being measured, once it has come, and says it in the status line.
+    fn follow_loudness(&mut self) {
+        let Some((name, answer)) = &self.measuring else { return };
+        match answer.try_recv() {
+            Ok(Some(loudness)) => {
+                let notes: String = loudness.notes.iter().map(|note| format!(" Not heard: {note}.")).collect();
+                self.status = format!("\"{name}\" is {}.{notes}", loudness.said());
+                self.measuring = None;
+            }
+            Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.status = "The loudness was not measured.".into();
+                self.measuring = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
     /// Takes the news of a movie being written and says how it is going in the status line.
     fn follow_export(&mut self, ui: &mut Ui) {
         let Some(exporting) = &mut self.exporting else { return };
@@ -800,6 +834,10 @@ impl CutCraft {
             }
             if ui.button("Still…").on_hover_text("Write the frame at the playhead as a PNG picture").clicked() {
                 self.choosers.ask(FileDialog::save().title("Write a still picture").filter("PNG picture", &["png"]), Choice::Still);
+            }
+            let loudness = ui.add_enabled(self.measuring.is_none(), egui::Button::new("Loudness"));
+            if loudness.on_hover_text("Measure how loud the sequence is, heard whole: LUFS, its highest peak and its range").clicked() {
+                self.measure_loudness(ui.ctx());
             }
             ui.separator();
             let endings = cutcraft_doc::captions::endings();
@@ -2124,6 +2162,7 @@ impl CutCraft {
         self.files(ui);
         self.advance(ui);
         self.follow_export(ui);
+        self.follow_loudness();
         egui::Panel::top("cutcraft top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("cutcraft status").show(ui, |ui| {
             let status = if self.status.is_empty() { "Ready" } else { &self.status };
@@ -2474,6 +2513,26 @@ mod tests {
         app.running = true;
         frame(&mut app, &context, Vec::new());
         assert_eq!(app.skim, None);
+    }
+
+    /// The loudness of the sequence is measured away from the window and said in the status line when it has come.
+    #[test]
+    fn the_loudness_of_the_sequence_is_measured_and_said() {
+        let mut app = CutCraft::open(None);
+        let context = egui::Context::default();
+        app.add_media_at(&made::tone().display().to_string());
+        let asset = app.document.library().events[0].assets[0].id;
+        app.edit(Edit::Append { node: Node::new("Tone", Content::Media { asset, source_in: Tick::ZERO }, Tick::from_seconds_f64(1.0)) });
+        let at = name_at(&mut app, &context, "Loudness");
+        drag(&mut app, &context, at, at);
+        assert!(app.measuring.is_some() && app.status.starts_with("Measuring"), "{}", app.status);
+        let waited = std::time::Instant::now();
+        while app.measuring.is_some() {
+            assert!(waited.elapsed() < std::time::Duration::from_secs(60), "it never came");
+            frame(&mut app, &context, Vec::new());
+            std::thread::yield_now();
+        }
+        assert!(app.status.contains("LUFS") && app.status.contains("dBTP"), "{}", app.status);
     }
 
     /// Captions come in through the chooser, show beside the preview while they play, are drawn into the picture

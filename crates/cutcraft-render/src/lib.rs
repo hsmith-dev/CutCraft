@@ -582,6 +582,61 @@ fn has_sound(event: &Event, sequence: &Sequence) -> bool {
     })
 }
 
+/// How loud a sequence is, heard whole, as broadcasters measure it (ITU-R BS.1770).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Loudness {
+    /// The loudness of all of it, in LUFS. `None` when it is silent, or too short to measure.
+    pub integrated: Option<f64>,
+    /// The highest the sound goes between its samples, in decibels below full scale. `None` when it is silent.
+    pub true_peak: Option<f64>,
+    /// How far its loud parts are from its quiet ones, in LU.
+    pub range: f64,
+    /// What should be heard and is not, and why.
+    pub notes: Vec<String>,
+}
+
+impl Loudness {
+    /// The measurement in a line of words.
+    pub fn said(&self) -> String {
+        match (self.integrated, self.true_peak) {
+            (Some(loud), Some(peak)) => format!("{loud:.1} LUFS over all of it, peaks at {peak:.1} dBTP, a range of {:.1} LU", self.range),
+            (None, Some(peak)) => format!("too short or too quiet to measure, peaks at {peak:.1} dBTP"),
+            _ => "silent".to_string(),
+        }
+    }
+}
+
+/// Measures how loud `sequence` is from its start to its end. `progress` is told how many seconds have been heard
+/// of how many, and stops the measuring by answering `false`, which gives `None`.
+pub fn loudness(event: &Event, sequence: &Sequence, mut progress: impl FnMut(u64, u64) -> bool) -> Option<Loudness> {
+    let rate = sequence.format.sample_rate.max(1);
+    let samples = (sequence.extent().seconds().max(0.0) * f64::from(rate)).ceil() as u64;
+    let mut meter = craft_audio_dsp::loudness::LoudnessMeter::new(f64::from(rate), 2);
+    let mut renderer = Renderer::new();
+    let mut notes: Vec<String> = Vec::new();
+    let mut heard = 0u64;
+    while heard < samples {
+        // A second at a time.
+        let block = (samples - heard).min(u64::from(rate)) as usize;
+        let mix = renderer.mix(event, sequence, heard, block);
+        meter.process(&[&mix.left, &mix.right]);
+        for note in mix.notes {
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
+        heard += block as u64;
+        if !progress(heard / u64::from(rate), samples / u64::from(rate)) {
+            return None;
+        }
+    }
+    let real = |value: f64| Some(value).filter(|value| value.is_finite() && *value > -200.0);
+    let peak = meter.true_peak();
+    let true_peak = if peak > 0.0 { real(20.0 * peak.log10()) } else { None };
+    let range = meter.loudness_range();
+    Some(Loudness { integrated: real(meter.integrated()), true_peak, range: if range.is_finite() { range } else { 0.0 }, notes })
+}
+
 /// Writes the sound of `frames` frames of `sequence` from frame `first` to `path` as a WAV file: two channels of
 /// 24-bit samples at the sequence's rate.
 fn export_sound(

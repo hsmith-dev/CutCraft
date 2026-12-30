@@ -874,3 +874,36 @@ fn captions_are_drawn_low_in_the_picture_only_when_asked_and_only_while_they_sho
     assert_eq!(halves_at(&cut, 0.5), nothing, "and none before the first starts");
     assert_eq!(halves_at(&cut, 3.5), nothing, "or after the last ends");
 }
+
+#[test]
+fn a_sequence_s_loudness_follows_its_gain_and_silence_has_none() {
+    // The movie's sound is one steady tone.
+    let (mut event, mut cut) = with_movie();
+    let path = PathBuf::from(event.assets[0].path.clone().unwrap());
+    event.assets[0].audio = probe(&path).unwrap().sound.map(|(sample_rate, channels)| AudioInfo { sample_rate, channels });
+    let id = cut.spine[0].id;
+    let loud = cutcraft_render::loudness(&event, &cut, |_, _| true).unwrap();
+    let (lufs, peak) = (loud.integrated.unwrap(), loud.true_peak.unwrap());
+    assert!(lufs < 0.0 && peak <= 0.5 && peak > lufs, "{}", loud.said());
+    assert!(loud.range < 1.0, "a steady tone has no range to speak of: {}", loud.range);
+    assert!(loud.notes.is_empty(), "{:?}", loud.notes);
+    // Six decibels quieter is six units less loud, and peaks six lower.
+    cut.apply(Edit::SetGain { id, gain_db: -6.0 }, &MediaLengths::new()).unwrap();
+    let quiet = cutcraft_render::loudness(&event, &cut, |_, _| true).unwrap();
+    let fell = |before: f64, after: f64| (before - after - 6.0).abs() < 0.3;
+    assert!(fell(lufs, quiet.integrated.unwrap()) && fell(peak, quiet.true_peak.unwrap()), "{} then {}", loud.said(), quiet.said());
+    // It is told how far it has come, and stops when told to.
+    let mut told = Vec::new();
+    assert!(
+        cutcraft_render::loudness(&event, &cut, |heard, of| {
+            told.push((heard, of));
+            false
+        })
+        .is_none()
+    );
+    assert_eq!(told.len(), 1);
+    // Silence has no loudness and no peak.
+    cut.apply(Edit::SetEnabled { id, enabled: false }, &MediaLengths::new()).unwrap();
+    let silent = cutcraft_render::loudness(&event, &cut, |_, _| true).unwrap();
+    assert_eq!((silent.integrated, silent.true_peak, silent.said().as_str()), (None, None, "silent"));
+}

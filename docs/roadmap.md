@@ -47,6 +47,7 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Picture | Speed that changes within a node | Not started |
 | Sound | The sound of MP4, QuickTime, WAV, AIFF and MP3 media mixed to two channels at the sequence's rate, with gain per node | Built for export (`cutcraft-render`); a file's sound is decoded whole into memory, two hours at most |
 | Sound | Roles for sorting and exporting stems | Free-text label only |
+| Sound | How loud a sequence is, heard whole | Done (`craft-audio-dsp`, ITU-R BS.1770): loudness in LUFS, highest true peak and range, from the window's "Loudness" button, `cutcraft-cli loudness` and the agent entry point. Measured only; nothing is brought to a target loudness |
 | Sound | Meters of what is being heard, left and right | Done in the window, as peak level while playing |
 | Sound | Levels that change over time | Done: a node keeps levels at moments of it and moves evenly between them, in decibels; they survive cuts, trims and speed changes. Set from the inspector at the playhead, and shown as a line across the node in the timeline, which cannot be dragged. FCPXML does not keep them |
 | Sound | A node's sound set to a side, and its low or high end cut away | Done (`craft-audio-dsp`): in the mix, movies and sound files, from the inspector and as an edit. Kept by OpenTimelineIO, not by FCPXML. Checked by how loud a tone comes out, not by ear |

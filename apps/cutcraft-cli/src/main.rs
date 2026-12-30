@@ -159,6 +159,14 @@ enum Command {
         #[arg(long)]
         until: Option<f64>,
     },
+    /// Measure how loud a sequence is, heard whole: its loudness in LUFS, its highest peak and its range.
+    Loudness {
+        library: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        event: usize,
+        #[arg(long, default_value_t = 0)]
+        sequence: usize,
+    },
     /// Write the picture a sequence shows at one time as a PNG file.
     Frame {
         library: PathBuf,
@@ -228,6 +236,17 @@ fn document_format(path: &Path) -> Result<TimelineDocument, String> {
         .and_then(|extension| extension.to_str())
         .and_then(TimelineDocument::from_extension)
         .ok_or_else(|| format!("{}: the extension must be .otio, .fcpxml, .xml or .edl", path.display()))
+}
+
+/// How loud `sequence` is, in words, with what should be heard and is not.
+fn loudness_of(event: &Event, sequence: &Sequence) -> String {
+    match cutcraft_render::loudness(event, sequence, |_, _| true) {
+        Some(loudness) => {
+            let notes: String = loudness.notes.iter().map(|note| format!("\nnot heard: {note}")).collect();
+            format!("\"{}\": {}{notes}", sequence.name, loudness.said())
+        }
+        None => "stopped".to_string(),
+    }
 }
 
 /// The ending of `path`'s name, if it is that of a caption file.
@@ -465,6 +484,13 @@ fn quality_of(name: &str) -> Result<cutcraft_render::Quality, String> {
 fn run(cli: Cli) -> Result<(), String> {
     match cli.command {
         Command::Mcp { read, write } => agent::serve(&read, &write),
+        Command::Loudness { library, event, sequence } => {
+            let loaded = read(&library)?;
+            let Some(from) = loaded.events.get(event) else { return Err(format!("the library has no event {event}")) };
+            let Some(sequence) = from.sequences.get(sequence) else { return Err(format!("event {event} has no sequence {sequence}")) };
+            println!("{}", loudness_of(from, sequence));
+            Ok(())
+        }
         Command::Frame { library, picture, seconds, event, sequence, wide } => {
             if picture.extension().and_then(|extension| extension.to_str()).is_none_or(|extension| !extension.eq_ignore_ascii_case("png")) {
                 return Err(format!("{}: the extension must be .png", picture.display()));

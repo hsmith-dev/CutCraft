@@ -183,6 +183,12 @@ impl Agent {
                 }
                 text(lines.join("\n"))
             }
+            "loudness" => {
+                let (_, library) = self.library(args)?;
+                let (event, sequence) = sequence_of(&library, args)?;
+                self.media_allowed(event)?;
+                text(super::loudness_of(event, sequence))
+            }
             "frame" => {
                 let (_, library) = self.library(args)?;
                 let (event, sequence) = sequence_of(&library, args)?;
@@ -434,6 +440,14 @@ impl Tools for Agent {
             ),
             tool("edit_examples", "Edit examples", "One of every edit a sequence takes, as JSON.", object(json!({}), &[]), Effect::ReadOnly),
             tool(
+                "loudness",
+                "Loudness",
+                "How loud a sequence is, heard whole: its loudness in LUFS, its highest peak in dBTP and its range in LU, with what should \
+                 be heard and is not. A long sequence takes a while.",
+                object(json!({"library": library(), "event": place("event"), "sequence": place("sequence")}), &["library"]),
+                Effect::ReadOnly,
+            ),
+            tool(
                 "frame",
                 "Frame",
                 "The picture a sequence shows at a time, as a PNG, with what should be in it and is not.",
@@ -561,6 +575,7 @@ mod tests {
         let (failed, text, frame) = call("frame", json!({"library": library, "seconds": 0.5, "wide": 160}));
         assert!(!failed && text.contains("160x90"), "{text}");
         assert_eq!(frame["content"][0]["mimeType"], "image/png");
+        assert!(call("loudness", json!({"library": library})).1.contains("silent"), "a title makes no sound");
         // A wrong edit is said, and changes nothing.
         let (failed, text, _) = call("edit", json!({"library": library, "edit": {"edit": "delete", "id": 99}}));
         assert!(failed && text.contains("99"), "{text}");
