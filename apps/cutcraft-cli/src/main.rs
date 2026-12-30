@@ -101,6 +101,18 @@ enum Command {
         event: usize,
         #[arg(long, default_value_t = 0)]
         sequence: usize,
+        /// The movie's width in pixels, when narrower than the sequence. The height keeps the shape.
+        #[arg(long)]
+        wide: Option<u32>,
+        /// How closely the picture is kept: small, good or best. A closer one is a larger file.
+        #[arg(long, default_value = "good")]
+        quality: String,
+        /// Where in the sequence the movie starts, in seconds.
+        #[arg(long, default_value_t = 0.0)]
+        from: f64,
+        /// Where it ends, in seconds: the sequence's end when left out.
+        #[arg(long)]
+        until: Option<f64>,
     },
     /// Write a sequence as an FCPXML or OpenTimelineIO document, by the output's extension.
     Export {
@@ -323,7 +335,22 @@ fn run(cli: Cli) -> Result<(), String> {
             loaded.events.push(event);
             write(&library, &loaded)
         }
-        Command::Render { library, movie, event, sequence } => {
+        Command::Render { library, movie, event, sequence, wide, quality, from: starts, until } => {
+            let quality = match quality.as_str() {
+                "small" => cutcraft_render::Quality::Small,
+                "good" => cutcraft_render::Quality::Good,
+                "best" => cutcraft_render::Quality::Best,
+                other => return Err(format!("{other}: the quality is small, good or best")),
+            };
+            if !starts.is_finite() || until.is_some_and(|until| !until.is_finite()) {
+                return Err("the times must be numbers of seconds".into());
+            }
+            let delivery = cutcraft_render::Delivery {
+                wide,
+                quality,
+                from: cutcraft_doc::Tick::from_seconds_f64(starts),
+                until: until.map(cutcraft_doc::Tick::from_seconds_f64),
+            };
             if movie.extension().and_then(|extension| extension.to_str()).is_none_or(|extension| !extension.eq_ignore_ascii_case("mp4")) {
                 return Err(format!("{}: the extension must be .mp4", movie.display()));
             }
@@ -331,7 +358,7 @@ fn run(cli: Cli) -> Result<(), String> {
             let Some(from) = loaded.events.get(event) else { return Err(format!("the library has no event {event}")) };
             let Some(sequence) = from.sequences.get(sequence) else { return Err(format!("event {event} has no sequence {sequence}")) };
             let mut last = 0;
-            let done = cutcraft_render::export(from, sequence, &movie, |frame, of| {
+            let done = cutcraft_render::export_as(from, sequence, &movie, delivery, |frame, of| {
                 let percent = frame * 100 / of.max(1);
                 if percent / 10 != last / 10 {
                     eprintln!("{percent}%");

@@ -18,7 +18,7 @@ use cutcraft_doc::{
     Align, Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Event, Format, Keyframe, Level, Library, Node, NodeId, Sequence, SequenceRef,
     Tick, Transition, VideoInfo,
 };
-use cutcraft_render::Renderer;
+use cutcraft_render::{Delivery, Quality, Renderer};
 use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
 
@@ -52,6 +52,8 @@ pub struct CutCraft {
     drag: Option<Drag>,
     /// A movie file to write the sequence to.
     movie_path: String,
+    /// Which of [`MOVIES`] the movie is written as.
+    movie_kind: usize,
     exporting: Option<Exporting>,
     viewer: Viewer,
     /// The preview shows a waveform beside the picture.
@@ -88,6 +90,14 @@ const MEDIA_FILES: [&str; 12] = ["mp4", "m4v", "mov", "m4a", "3gp", "png", "jpg"
 fn read_library(path: &std::path::Path) -> Result<Library, String> {
     std::fs::read_to_string(path).map_err(|error| error.to_string()).and_then(|text| Library::from_json(&text).map_err(|error| error.to_string()))
 }
+
+/// The movies the window writes: a name, how closely the picture is kept, and what the sequence's width is divided by.
+const MOVIES: [(&str, Quality, u32); 4] = [
+    ("Full size", Quality::Good, 1),
+    ("Full size, best", Quality::Best, 1),
+    ("Half size", Quality::Good, 2),
+    ("Quarter size, small", Quality::Small, 4),
+];
 
 /// A drag of a node in the timeline. The edit is made when the pointer lets go, so it is one step to undo.
 #[derive(Clone, Copy)]
@@ -253,6 +263,7 @@ impl CutCraft {
             silent: None,
             drag: None,
             movie_path: String::new(),
+            movie_kind: 0,
             exporting: None,
             viewer: Viewer::default(),
             scope: false,
@@ -431,12 +442,14 @@ impl CutCraft {
         }
         let library = self.document.library();
         let (Some(event), Some(sequence)) = (library.events.get(self.at.event).cloned(), library.sequence(self.at).cloned()) else { return };
+        let (_, quality, divide) = MOVIES[self.movie_kind.min(MOVIES.len() - 1)];
+        let delivery = Delivery { wide: Some(sequence.format.width / divide), quality, ..Delivery::default() };
         let (send, news) = std::sync::mpsc::channel();
         let to = path.clone();
         std::thread::spawn(move || {
             let progress = send.clone();
             // A window that has gone stops the export.
-            let ended = cutcraft_render::export(&event, &sequence, std::path::Path::new(&to), |done, of| {
+            let ended = cutcraft_render::export_as(&event, &sequence, std::path::Path::new(&to), delivery, |done, of| {
                 progress.send(ExportNews::Progress(done, of)).is_ok()
             });
             let _ = send.send(ExportNews::Ended(ended));
@@ -575,7 +588,15 @@ impl CutCraft {
             }
             ui.separator();
             ui.label("Movie");
-            ui.add(egui::TextEdit::singleline(&mut self.movie_path).desired_width(180.0).hint_text("cut.mp4"));
+            ui.add(egui::TextEdit::singleline(&mut self.movie_path).desired_width(120.0).hint_text("cut.mp4"));
+            egui::ComboBox::from_id_salt("cutcraft movie kind").width(70.0).selected_text(MOVIES[self.movie_kind.min(MOVIES.len() - 1)].0).show_ui(
+                ui,
+                |ui| {
+                    for (index, (name, _, _)) in MOVIES.iter().enumerate() {
+                        ui.selectable_value(&mut self.movie_kind, index, *name);
+                    }
+                },
+            );
             if ui
                 .add_enabled(self.exporting.is_none(), egui::Button::new("Export"))
                 .on_hover_text("Write the sequence as an H.264 movie with AAC sound")

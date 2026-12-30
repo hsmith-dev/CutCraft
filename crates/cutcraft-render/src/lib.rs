@@ -452,11 +452,48 @@ fn planes(frame: &Frame, width: usize, height: usize) -> (Vec<u8>, Vec<u8>, Vec<
     (y, u, v)
 }
 
+/// How closely a movie keeps the picture: a closer one is a larger file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Quality {
+    /// A small file, for sending.
+    Small,
+    #[default]
+    Good,
+    /// A large file, for keeping or for more work.
+    Best,
+}
+
+/// Which part of a sequence a movie holds, and how.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Delivery {
+    /// The movie's width in pixels when it is to be narrower than the sequence; its height keeps the shape.
+    pub wide: Option<u32>,
+    pub quality: Quality,
+    /// Where in the sequence the movie starts.
+    pub from: Tick,
+    /// Where it ends: the sequence's end when `None`.
+    pub until: Option<Tick>,
+}
+
+/// Writes all of `sequence` to `path` at its own size: [`export_as`] with nothing chosen.
+pub fn export(event: &Event, sequence: &Sequence, path: &Path, progress: impl FnMut(u64, u64) -> bool) -> Result<Exported, ExportError> {
+    export_as(event, sequence, path, Delivery::default(), progress)
+}
+
 /// Writes `sequence` to `path` as an MP4 file: the picture as H.264 and, when anything in it has sound, the sound as AAC.
 /// `progress` is told the frames done and the frames in all after each frame; returning `false` stops the export.
-pub fn export(event: &Event, sequence: &Sequence, path: &Path, mut progress: impl FnMut(u64, u64) -> bool) -> Result<Exported, ExportError> {
+pub fn export_as(
+    event: &Event,
+    sequence: &Sequence,
+    path: &Path,
+    delivery: Delivery,
+    mut progress: impl FnMut(u64, u64) -> bool,
+) -> Result<Exported, ExportError> {
     let rate = sequence.format.rate;
-    let frames = u64::try_from(rate.frame_at(sequence.extent())).unwrap_or(0);
+    let end = u64::try_from(rate.frame_at(sequence.extent())).unwrap_or(0);
+    let frame_of = |time: Tick| u64::try_from(rate.frame_at(time.max(Tick::ZERO))).unwrap_or(0).min(end);
+    let first = frame_of(delivery.from);
+    let frames = delivery.until.map_or(end, frame_of).saturating_sub(first);
     if frames == 0 {
         return Err(ExportError::Empty);
     }
@@ -464,10 +501,16 @@ pub fn export(event: &Event, sequence: &Sequence, path: &Path, mut progress: imp
         return Err(ExportError::Encode("the frame rate is out of range".into()));
     };
     // The encoder takes even sizes: an odd side loses its last row or column of pixels.
-    let width = (sequence.format.width.clamp(2, MAX_SIDE) / 2) * 2;
-    let height = (sequence.format.height.clamp(2, MAX_SIDE) / 2) * 2;
+    let full = (sequence.format.width.clamp(2, MAX_SIDE), sequence.format.height.clamp(2, MAX_SIDE));
+    let wide = delivery.wide.map_or(full.0, |wide| wide.clamp(2, full.0));
+    let width = (wide / 2) * 2;
+    let height = ((((u64::from(full.1) * u64::from(wide) / u64::from(full.0)) as u32).max(2)) / 2) * 2;
     let mut config = EncoderConfig::new(width, height, fps_num, fps_den);
-    config.rate = RateControl::Crf(20.0);
+    config.rate = RateControl::Crf(match delivery.quality {
+        Quality::Small => 28.0,
+        Quality::Good => 20.0,
+        Quality::Best => 14.0,
+    });
     config.bframes = 0;
     config.format = PacketFormat::LengthPrefixed;
     config.writer = format!("CutCraft {}", env!("CARGO_PKG_VERSION"));
@@ -511,7 +554,8 @@ pub fn export(event: &Event, sequence: &Sequence, path: &Path, mut progress: imp
             }
             Ok::<(), ExportError>(())
         };
-        let mut mixed = 0u64;
+        let samples_to = |frame: u64| (u128::from(frame) * u128::from(sample_rate) * u128::from(fps_den) / u128::from(fps_num)) as u64;
+        let mut mixed = samples_to(first);
         let write = |writer: &mut Mp4Writer<BufWriter<std::fs::File>>, packets: Vec<craft_video::h264::Packet>| {
             for packet in packets {
                 let offset = i32::try_from((packet.pts - packet.dts).saturating_mul(i64::from(fps_den))).unwrap_or(0);
@@ -521,13 +565,13 @@ pub fn export(event: &Event, sequence: &Sequence, path: &Path, mut progress: imp
             Ok::<(), ExportError>(())
         };
         for index in 0..frames {
-            let frame = renderer.frame(event, sequence, rate.tick_of(index as i64));
+            let frame = renderer.frame_within(event, sequence, rate.tick_of((first + index) as i64), wide);
             for text in &frame.notes {
                 note(&mut exported.notes, text);
             }
             if let Some((sound_track, coder)) = &mut sound {
                 // The sound up to the end of this frame goes in the file beside the frame.
-                let until = (u128::from(index + 1) * u128::from(sample_rate) * u128::from(fps_den) / u128::from(fps_num)) as u64;
+                let until = samples_to(first + index + 1);
                 let mix = renderer.mix(event, sequence, mixed, (until - mixed) as usize);
                 for text in &mix.notes {
                     note(&mut exported.notes, text);

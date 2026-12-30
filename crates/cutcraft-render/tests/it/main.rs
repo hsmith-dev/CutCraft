@@ -456,3 +456,33 @@ fn levels_make_a_node_louder_and_quieter_over_time_and_stay_with_the_sound_throu
     }
     assert_eq!(cut.spine[0].gain_at(0.2), -96.0);
 }
+
+#[test]
+fn a_movie_can_be_a_part_of_the_sequence_smaller_and_closer_or_looser() {
+    use cutcraft_render::{Delivery, Quality, export_as};
+    let (event, mut cut) = with_movie();
+    let lengths = event.media_lengths();
+    let id = cut.spine[0].id;
+    cut.apply(Edit::Trim { id, edge: cutcraft_doc::Edge::End, delta: Tick::from_seconds_f64(1.0) }, &lengths).unwrap();
+    let write = |name: &str, delivery: Delivery| {
+        let path = out(name);
+        let done = export_as(&event, &cut, &path, delivery, |_, _| true).unwrap();
+        (done, std::fs::metadata(&path).unwrap().len(), path)
+    };
+    let (whole, good, _) = write("whole.mp4", Delivery::default());
+    let (_, best, _) = write("best.mp4", Delivery { quality: Quality::Best, ..Delivery::default() });
+    let (_, small, _) = write("small.mp4", Delivery { quality: Quality::Small, ..Delivery::default() });
+    assert!(small < good && good < best, "{small} {good} {best}");
+
+    // The second half, at half the width: letters on the right, where the whole movie starts with them on the left.
+    let from = Tick::from_seconds_f64(1.0);
+    let (part, _, path) = write("part.mp4", Delivery { wide: Some(160), from, ..Delivery::default() });
+    assert_eq!((part.width, part.height, part.frames), (160, 90, whole.frames / 2));
+    let mut movie = Movie::open(&path).unwrap();
+    let read = movie.picture_at(Tick::ZERO).unwrap();
+    let (left, right) = halves(&cutcraft_render::Frame { width: read.width, height: read.height, rgba: read.rgba.clone(), notes: Vec::new() });
+    assert!(right > left, "{left} {right}");
+    // Nothing is in a part that starts at the end.
+    let nothing = Delivery { from: Tick::from_seconds_f64(5.0), ..Delivery::default() };
+    assert_eq!(export_as(&event, &cut, &out("nothing.mp4"), nothing, |_, _| true), Err(ExportError::Empty));
+}
