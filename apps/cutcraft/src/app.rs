@@ -40,6 +40,10 @@ pub struct CutCraft {
     media_path: String,
     /// The playhead moves with the clock.
     running: bool,
+    /// The sound of what is playing. While there is one, the playhead follows what has been heard.
+    speaker: Option<crate::sound::Speaker>,
+    /// Why there is no sound, once it has been tried: it is not tried again each time.
+    silent: Option<String>,
     /// A movie file to write the sequence to.
     movie_path: String,
     exporting: Option<Exporting>,
@@ -106,6 +110,8 @@ impl CutCraft {
             status,
             media_path: String::new(),
             running: false,
+            speaker: None,
+            silent: None,
             movie_path: String::new(),
             exporting: None,
             viewer: Viewer::default(),
@@ -560,24 +566,52 @@ impl CutCraft {
             self.running = !self.running;
         }
         if !self.running {
+            self.speaker = None;
             return;
         }
-        let Some((end, rate)) = self.sequence().map(|sequence| (sequence.extent(), sequence.format.rate)) else {
+        let library = self.document.library();
+        let (Some(event), Some(sequence)) = (library.events.get(self.at.event), library.sequence(self.at)) else {
             self.running = false;
+            self.speaker = None;
             return;
         };
-        let step = Tick::from_seconds_f64(f64::from(ui.input(|input| input.stable_dt).min(0.25)));
-        self.playhead += step;
-        if self.playhead >= end {
+        let (end, rate) = (sequence.extent(), sequence.format.rate);
+        // A speaker plays the sequence as it was when it started: after an edit, or a move of the playhead, a new one takes over.
+        let moved = self.speaker.as_ref().is_some_and(|speaker| (speaker.time() - self.playhead).seconds().abs() > 0.5);
+        if self.speaker.as_ref().is_some_and(|speaker| speaker.of != *sequence || moved) {
+            self.speaker = None;
+        }
+        if self.speaker.is_none() && self.silent.is_none() && self.playhead < end {
+            match crate::sound::Speaker::play(event, sequence, self.playhead) {
+                Ok(speaker) => self.speaker = Some(speaker),
+                Err(error) => {
+                    self.status = format!("Playing without sound: {error}");
+                    self.silent = Some(error);
+                }
+            }
+        }
+        let mut finished = false;
+        match &self.speaker {
+            Some(speaker) => {
+                self.playhead = speaker.time();
+                finished = speaker.finished();
+                if let Some(note) = speaker.notes().first() {
+                    self.status = format!("Not heard: {note}");
+                }
+            }
+            None => self.playhead += Tick::from_seconds_f64(f64::from(ui.input(|input| input.stable_dt).min(0.25))),
+        }
+        if self.playhead >= end || finished {
             self.playhead = rate.snap(end);
             self.running = false;
+            self.speaker = None;
         }
         ui.ctx().request_repaint();
     }
 
     fn tools(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            if ui.button(if self.running { "Pause" } else { "Play" }).on_hover_text("Space. Picture only: sound does not play yet").clicked() {
+            if ui.button(if self.running { "Pause" } else { "Play" }).on_hover_text("Space").clicked() {
                 self.running = !self.running;
             }
             if ui.button("To start").clicked() {
@@ -767,5 +801,63 @@ impl ShellApp for CutCraft {
 
     fn ui(&mut self, ui: &mut Ui) {
         AppShell::embedded(WindowKey::main()).body(|ui, _, app: &mut CutCraft| app.body(ui)).show(ui, self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use egui::epaint::Shape;
+
+    use super::*;
+
+    fn texts(shape: &Shape, out: &mut Vec<(egui::Pos2, String)>) {
+        match shape {
+            // Where the letters are: wrapped text starts its first line partway along.
+            Shape::Text(text) => out.push((text.visual_bounding_rect().min, text.galley.text().to_string())),
+            Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+            _ => {}
+        }
+    }
+
+    /// Everything the window writes in one frame, with where.
+    fn written(app: &mut CutCraft, context: &egui::Context) -> Vec<(egui::Pos2, String)> {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))), ..Default::default() };
+        let mut out = Vec::new();
+        // The first frame only measures; the second is what a person sees.
+        for _ in 0..2 {
+            out.clear();
+            let mut output = context.run_ui(input.clone(), |ui| app.body(ui));
+            // No screen takes the textures.
+            output.textures_delta.clear();
+            output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut out));
+        }
+        out
+    }
+
+    /// The window without a screen: it shows the sequence's nodes, and a selected node's settings, inside the window.
+    #[test]
+    fn the_window_shows_the_sequence_and_the_selected_node() {
+        let mut app = CutCraft::open(None);
+        let second = Tick::from_seconds_f64(1.0);
+        app.edit(Edit::Append { node: Node::new("Opening words", Content::Title { text: "Hello".into() }, second + second) });
+        app.edit(Edit::Attach { at: Tick::ZERO, lane: 1, node: Node::new("Caption above", Content::Title { text: "Above".into() }, second) });
+        assert_eq!(app.status, "");
+        let context = egui::Context::default();
+        let before = written(&mut app, &context);
+        if std::env::var_os("CUTCRAFT_DUMP").is_some() {
+            for (at, text) in &before {
+                println!("{:>6.0} {:>6.0}  {text:?}", at.x, at.y);
+            }
+        }
+        let has = |all: &[(egui::Pos2, String)], word: &str| all.iter().any(|(_, text)| text.contains(word));
+        assert!(has(&before, "Opening words") && has(&before, "Caption above"));
+        assert!(!has(&before, "Fade in"));
+        app.node = app.sequence().map(|sequence| sequence.spine[0].id);
+        let after = written(&mut app, &context);
+        assert!(has(&after, "Fade in") && has(&after, "Crop left"));
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
+        let outside: Vec<_> = after.iter().filter(|(at, text)| !text.trim().is_empty() && !screen.contains(*at)).collect();
+        assert!(outside.is_empty(), "written outside the window: {outside:?}");
     }
 }

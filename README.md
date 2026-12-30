@@ -2,7 +2,7 @@
 
 A video editor with a trackless, rippling sequence, written from scratch in Rust on the [Craft libraries](https://github.com/storytold/craft-libs).
 
-CutCraft is early. Today it has the editing engine, a command line, a plain window, timeline interchange, the picture of MP4 and QuickTime files in the preview, and export of a sequence as an MP4 movie with H.264 picture and AAC sound. The window does not play sound yet. [docs/roadmap.md](docs/roadmap.md) says exactly what is built.
+CutCraft is early. Today it has the editing engine, a command line, a plain window, timeline interchange, the picture of MP4 and QuickTime files in the preview, and export of a sequence as an MP4 movie with H.264 picture and AAC sound. The window plays the sequence's sound as it plays. [docs/roadmap.md](docs/roadmap.md) says exactly what is built.
 
 ## The idea
 

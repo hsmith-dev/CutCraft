@@ -1,6 +1,7 @@
 //! CutCraft's window.
 
 mod app;
+mod sound;
 
 use craft::behavior::placement::Defaults;
 use craft::ui::shell::app::AppSpec;
