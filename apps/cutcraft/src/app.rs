@@ -1347,7 +1347,18 @@ impl CutCraft {
                 };
                 let low = cut(ui, &mut tone.low_cut, "Low cut", Tone::LOW_CUTS, "Takes away the sound below this, such as rumble");
                 let high = cut(ui, &mut tone.high_cut, "High cut", Tone::HIGH_CUTS, "Takes away the sound above this, such as hiss");
-                if pan.changed() || low || high {
+                // More or less of the low, the middle and the high sound, and how far the loud parts are pulled down.
+                let mut bands = false;
+                for (value, name, hint) in [
+                    (&mut tone.bass_db, "Bass (dB)", "More or less of the low sound"),
+                    (&mut tone.mid_db, "Middle (dB)", "More or less of the sound in the middle, where voices are clearest"),
+                    (&mut tone.treble_db, "Treble (dB)", "More or less of the high sound"),
+                ] {
+                    bands |= ui.add(egui::Slider::new(value, Tone::BANDS).text(name)).on_hover_text(hint).changed();
+                }
+                let even = ui.add(egui::Slider::new(&mut tone.even, 0.0..=1.0).text("Even out"));
+                let even = even.on_hover_text("Pulls the loud parts down towards the quiet ones. Raise the gain afterwards to make all of it louder");
+                if pan.changed() || low || high || bands || even.changed() {
                     self.edit(Edit::SetTone { id, tone });
                 }
             });

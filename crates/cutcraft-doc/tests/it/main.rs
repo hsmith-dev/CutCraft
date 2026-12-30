@@ -372,7 +372,7 @@ fn documents_keep_how_a_node_is_placed_faded_and_dissolved() {
     node.speed = 2.0;
     node.keyframes = vec![key(0, 0.0, 1.0), key(2, 0.25, 0.5)];
     node.transition = cutcraft_doc::Transition::Slide;
-    node.tone = cutcraft_doc::Tone { pan: -0.5, low_cut: 80.0, high_cut: 8000.0 };
+    node.tone = cutcraft_doc::Tone { pan: -0.5, low_cut: 80.0, high_cut: 8000.0, bass_db: 3.0, mid_db: -2.0, treble_db: 1.5, even: 0.5 };
     node.effects = vec![cutcraft_doc::Effect::Blur { amount: 0.25 }, cutcraft_doc::Effect::Mirror];
     let (name, wrote) = (node.name.clone(), node.clone());
     // FCPXML has nowhere to keep them, and says so.

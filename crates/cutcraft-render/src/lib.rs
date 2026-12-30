@@ -17,7 +17,7 @@ use std::path::Path;
 use craft_audio_dsp::biquad::{Biquad, Coeffs, FilterType};
 use craft_media::isobmff::{AvcConfig, Brand, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use craft_video::h264::{Encoder, EncoderConfig, PacketFormat, RateControl, YuvFrame};
-use cutcraft_doc::{Colour, Content, Crop, Event, NodeId, Placement, Sequence, Tick, Transition};
+use cutcraft_doc::{Colour, Content, Crop, Event, NodeId, Placement, Sequence, Tick, Tone, Transition};
 
 mod effects;
 mod text;
@@ -360,8 +360,16 @@ impl Renderer {
                 (source_in.seconds() + played * node.speed).max(0.0)
             };
             // A cut settles on the sound from a little before the block, so that sound is made too.
-            let shaped = node.tone.low_cut > 0.0 || node.tone.high_cut > 0.0;
-            let lead = if shaped { start.min(LEAD) as usize } else { 0 };
+            // Evening out follows how loud the sound has been for longer than a cut rings, so it hears more.
+            let tone = node.tone;
+            let shaped = tone.low_cut > 0.0 || tone.high_cut > 0.0 || tone.bass_db != 0.0 || tone.mid_db != 0.0 || tone.treble_db != 0.0;
+            let lead = if tone.even > 0.0 {
+                start.min(u64::from(rate) / 2) as usize
+            } else if shaped {
+                start.min(LEAD) as usize
+            } else {
+                0
+            };
             let begin = start - lead as u64;
             let from = seconds(begin);
             let inside;
@@ -423,6 +431,30 @@ impl Renderer {
                     Biquad::new().process(&cut, &mut own_left);
                     Biquad::new().process(&cut, &mut own_right);
                 }
+            }
+            // More or less of the low, the middle and the high sound.
+            let [low, middle, high] = Tone::BAND_HERTZ;
+            let bands = [
+                (FilterType::LowShelf, low, tone.bass_db),
+                (FilterType::Peaking, middle, tone.mid_db),
+                (FilterType::HighShelf, high, tone.treble_db),
+            ];
+            for (kind, hertz, decibels) in bands {
+                if decibels != 0.0 {
+                    let band = Coeffs::design(kind, f64::from(rate), hertz.min(f64::from(rate) * 0.45), std::f64::consts::FRAC_1_SQRT_2, decibels);
+                    Biquad::new().process(&band, &mut own_left);
+                    Biquad::new().process(&band, &mut own_right);
+                }
+            }
+            // Evened out: what is louder than a level that falls as `even` rises is pulled down to a quarter as far over it.
+            if tone.even > 0.0 {
+                use craft_audio_dsp::AudioEffect;
+                let mut press = craft_audio_dsp::effects::Compressor::new(rate as f32, 2);
+                for (name, value) in [("threshold", -40.0 * tone.even as f32), ("ratio", 4.0), ("detector", 1.0)] {
+                    press.set_param(name, value);
+                }
+                press.reset();
+                press.process(&mut [&mut own_left, &mut own_right]);
             }
             // To one side, the other side's sound fades and this side's stays as it was.
             let sides = craft_audio_dsp::pan::gains(node.tone.pan as f32, craft_audio_dsp::pan::PanLaw::Zero);

@@ -336,7 +336,7 @@ fn examples() -> Vec<Edit> {
         Edit::SetEnabled { id, enabled: false },
         Edit::SetGain { id, gain_db: -6.0 },
         Edit::SetEffects { id, effects: vec![cutcraft_doc::Effect::Blur { amount: 0.5 }, cutcraft_doc::Effect::Mirror] },
-        Edit::SetTone { id, tone: cutcraft_doc::Tone { pan: -0.5, low_cut: 80.0, high_cut: 0.0 } },
+        Edit::SetTone { id, tone: cutcraft_doc::Tone { pan: -0.5, low_cut: 80.0, mid_db: 3.0, even: 0.5, ..Default::default() } },
         Edit::SetOpacity { id, opacity: 0.5 },
         Edit::SetPlacement { id, placement: cutcraft_doc::Placement { x: 0.25, y: -0.25, scale: 0.5, rotation: 15.0 } },
         Edit::SetCrop { id, crop: cutcraft_doc::Crop { left: 0.1, top: 0.0, right: 0.1, bottom: 0.0 } },

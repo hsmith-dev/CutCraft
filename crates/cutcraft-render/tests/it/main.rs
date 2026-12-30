@@ -597,6 +597,46 @@ fn the_sound_alone_is_written_as_long_as_the_part_asked_for() {
 }
 
 #[test]
+fn a_node_s_sound_has_more_or_less_of_each_band_and_is_evened_out() {
+    use cutcraft_doc::Tone;
+    // The movie's sound is one steady tone of 440 hertz: nearest the low band, far under the high one.
+    let (mut event, mut cut) = with_movie();
+    let path = PathBuf::from(event.assets[0].path.clone().unwrap());
+    event.assets[0].audio = probe(&path).unwrap().sound.map(|(sample_rate, channels)| AudioInfo { sample_rate, channels });
+    let id = cut.spine[0].id;
+    let mut renderer = Renderer::new();
+    let mut with = |cut: &mut Sequence, tone: Tone| {
+        let _ = cut.apply(Edit::SetTone { id, tone }, &MediaLengths::new());
+        assert_eq!(cut.spine[0].tone, tone);
+        let mix = renderer.mix(&event, cut, 24_000, 12_000);
+        assert!(mix.notes.is_empty(), "{:?}", mix.notes);
+        loudness(&mix.left)
+    };
+    let plain = with(&mut cut, Tone::default());
+    let more_bass = with(&mut cut, Tone { bass_db: 12.0, ..Tone::default() });
+    let less_bass = with(&mut cut, Tone { bass_db: -12.0, ..Tone::default() });
+    let more_mid = with(&mut cut, Tone { mid_db: 12.0, ..Tone::default() });
+    let more_treble = with(&mut cut, Tone { treble_db: 12.0, ..Tone::default() });
+    assert!(more_bass > plain && plain > less_bass, "{less_bass}, {plain}, {more_bass}");
+    assert!(more_mid > plain, "the middle band reaches down to the tone: {more_mid} of {plain}");
+    assert!(more_treble < more_bass && more_treble < more_mid, "the high band is furthest from it: {more_treble}");
+    assert!((more_treble - plain).abs() < plain * 0.1, "and leaves it nearly as it was: {more_treble} of {plain}");
+
+    // Evened out, the tone is quieter the further it is pulled down, and never louder.
+    let some = with(&mut cut, Tone { even: 0.5, ..Tone::default() });
+    let much = with(&mut cut, Tone { even: 1.0, ..Tone::default() });
+    assert!(much < some && some <= plain && much < plain * 0.5, "{much}, {some}, {plain}");
+    // A block sounds the same heard by itself as at the end of a longer one: it has settled by then.
+    let (short, long) = (renderer.mix(&event, &cut, 36_000, 1000), renderer.mix(&event, &cut, 30_000, 7000));
+    let apart: Vec<f32> = short.left.iter().zip(&long.left[6000..7000]).map(|(a, b)| a - b).collect();
+    assert!(loudness(&apart) < loudness(&short.left) / 100.0, "{} of {}", loudness(&apart), loudness(&short.left));
+
+    for tone in [Tone { bass_db: 30.0, ..Tone::default() }, Tone { treble_db: f64::NAN, ..Tone::default() }, Tone { even: 1.5, ..Tone::default() }] {
+        assert_eq!(cut.apply(Edit::SetTone { id, tone }, &MediaLengths::new()), Err(cutcraft_doc::EditError::BadValue), "{tone:?}");
+    }
+}
+
+#[test]
 fn a_node_s_sound_goes_to_a_side_and_loses_what_is_cut() {
     // The movie's sound is one steady tone of 440 hertz.
     let (mut event, mut cut) = with_movie();

@@ -307,6 +307,18 @@ pub struct Tone {
     /// Sound above this many hertz is cut away. 0 cuts nothing.
     #[serde(default)]
     pub high_cut: f64,
+    /// How much more or less there is of the low sound, in decibels.
+    #[serde(default)]
+    pub bass_db: f64,
+    /// How much more or less there is of the sound in the middle, where voices are clearest, in decibels.
+    #[serde(default)]
+    pub mid_db: f64,
+    /// How much more or less there is of the high sound, in decibels.
+    #[serde(default)]
+    pub treble_db: f64,
+    /// How far the loud parts are pulled down towards the quiet ones, 0 for not at all to 1.
+    #[serde(default)]
+    pub even: f64,
 }
 
 impl Tone {
@@ -315,12 +327,18 @@ impl Tone {
     /// The lowest and the highest a high cut may be set, in hertz.
     pub const HIGH_CUTS: std::ops::RangeInclusive<f64> = 500.0..=20_000.0;
 
+    /// The least and the most a band may be changed, in decibels.
+    pub const BANDS: std::ops::RangeInclusive<f64> = -18.0..=18.0;
+    /// Where the low band ends, where the middle band is, and where the high band starts, in hertz.
+    pub const BAND_HERTZ: [f64; 3] = [250.0, 1200.0, 5000.0];
+
     /// Whether an edit may set this: each cut off or in its range, and the low cut below the high one.
     pub fn is_valid(&self) -> bool {
         let low = self.low_cut == 0.0 || Tone::LOW_CUTS.contains(&self.low_cut);
         let high = self.high_cut == 0.0 || Tone::HIGH_CUTS.contains(&self.high_cut);
         let apart = self.low_cut == 0.0 || self.high_cut == 0.0 || self.low_cut < self.high_cut;
-        (-1.0..=1.0).contains(&self.pan) && low && high && apart
+        let bands = [self.bass_db, self.mid_db, self.treble_db].iter().all(|band| Tone::BANDS.contains(band));
+        (-1.0..=1.0).contains(&self.pan) && low && high && apart && bands && (0.0..=1.0).contains(&self.even)
     }
 }
 
