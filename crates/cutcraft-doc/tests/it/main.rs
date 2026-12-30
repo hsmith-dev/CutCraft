@@ -667,3 +667,62 @@ fn a_document_carries_grouped_angles_as_the_angle_shown() {
     let read = Library::from_json(&library.to_json().unwrap()).unwrap();
     assert_eq!(read.events[0].assets.last().unwrap().angles.len(), 2);
 }
+
+#[test]
+fn a_stretch_of_the_spine_is_taken_away_closing_up_or_leaving_a_gap() {
+    // A, B and C, 48 frames each, with a node attached 12 frames into B.
+    let mut sequence = three();
+    sequence.apply(Edit::Attach { at: frames(60), lane: 1, node: clip("Over", 300, 12) }, &media()).unwrap();
+    let whole = sequence.duration();
+    let mut closed = sequence.clone();
+    // From the middle of A to the middle of C.
+    closed.apply(Edit::RemoveRange { from: frames(24), until: frames(120), close: true }, &media()).unwrap();
+    assert_eq!(closed.duration(), whole - frames(96));
+    assert_eq!(names(&closed), ["A", "C"], "what is left of A and of C meet");
+    assert!(closed.placed().iter().all(|placed| placed.node.name != "Over"), "what was attached in it went with it");
+    let Content::Media { source_in, .. } = closed.spine[1].content else { panic!() };
+    assert_eq!(source_in, frames(224), "C goes on from where it was cut");
+
+    let mut lifted = sequence.clone();
+    lifted.apply(Edit::RemoveRange { from: frames(24), until: frames(120), close: false }, &media()).unwrap();
+    assert_eq!(lifted.duration(), whole, "nothing moves");
+    assert!(lifted.spine[1].is_gap() && lifted.spine[1].duration == frames(96));
+    let over = lifted.placed().into_iter().find(|placed| placed.node.name == "Over").unwrap();
+    assert_eq!(over.start, frames(60), "what was attached plays where it did, over the gap");
+    // A stretch with nothing in it, or past the end, is nothing to take away.
+    for (from, until) in [(48, 48), (60, 20), (5000, 6000)] {
+        let nothing = Edit::RemoveRange { from: frames(from), until: frames(until), close: true };
+        assert_eq!(sequence.apply(nothing, &media()), Err(EditError::NothingToDo));
+    }
+    // One that runs past the end stops at the end.
+    sequence.apply(Edit::RemoveRange { from: frames(100), until: frames(9000), close: true }, &media()).unwrap();
+    assert_eq!(sequence.duration(), frames(100));
+}
+
+#[test]
+fn a_node_slides_between_its_neighbours_and_plays_what_it_did() {
+    let played = |sequence: &Sequence, name: &str| {
+        let node = sequence.node(id(sequence, name)).unwrap();
+        let Content::Media { source_in, .. } = node.content else { panic!() };
+        (sequence.start_of_node(node.id).unwrap(), source_in, node.duration)
+    };
+    let mut sequence = three();
+    let (b, whole) = (id(&sequence, "B"), sequence.duration());
+    sequence.apply(Edit::Slide { id: b, delta: frames(10) }, &media()).unwrap();
+    assert_eq!(sequence.duration(), whole);
+    assert_eq!(played(&sequence, "B"), (frames(58), frames(100), frames(48)), "later, with the same media");
+    assert_eq!(played(&sequence, "A"), (frames(0), frames(0), frames(58)), "A plays on to meet it");
+    assert_eq!(played(&sequence, "C"), (frames(106), frames(210), frames(38)), "C starts later, further into its media");
+    // It cannot go further than its neighbours have length to give, less a frame.
+    sequence.apply(Edit::Slide { id: b, delta: frames(5000) }, &media()).unwrap();
+    assert_eq!(played(&sequence, "C").2, frames(1));
+    // Earlier: A, which starts at the head of its media, gives its end; C can only take back what it has before it.
+    sequence.apply(Edit::Slide { id: b, delta: frames(-5000) }, &media()).unwrap();
+    assert_eq!(played(&sequence, "A").2, frames(1));
+    assert_eq!(played(&sequence, "B"), (frames(1), frames(100), frames(48)));
+    assert_eq!(sequence.duration(), whole);
+    // The first and the last node have a neighbour missing.
+    for name in ["A", "C"] {
+        assert_eq!(sequence.apply(Edit::Slide { id: id(&sequence, name), delta: frames(4) }, &media()), Err(EditError::WrongPlace));
+    }
+}

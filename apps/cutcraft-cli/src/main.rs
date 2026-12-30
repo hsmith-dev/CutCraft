@@ -311,6 +311,8 @@ fn examples() -> Vec<Edit> {
         Edit::Roll { id, delta: second },
         Edit::Slip { id, delta: second },
         Edit::Freeze { at: second, duration: second },
+        Edit::RemoveRange { from: second, until: second + second, close: true },
+        Edit::Slide { id, delta: second },
         Edit::Reorder { id, to: 0 },
         Edit::MoveAttached { id, at: second, lane: -1 },
         Edit::SetEnabled { id, enabled: false },

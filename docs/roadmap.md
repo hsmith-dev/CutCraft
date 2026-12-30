@@ -16,7 +16,8 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Sequence | Delete (ripple), lift (leave a gap), cut at the playhead | Built |
 | Sequence | Trim either edge, roll a cut, slip media, reorder the spine, move attached nodes | Built. In the window: drag an edge to trim, drag a spine node onto another to reorder, drag an attached node to move it or change its lane; each drag is one step to undo. With Alt held, dragging an edge rolls the cut there and dragging a node slips its media. The node does not follow the pointer while dragged: a line shows where it will go |
 | Sequence | A marked part of media put into the sequence | Done in the window: the chosen media's From and To on the shelf say what Append, Insert, Overwrite and Attach put in. Typed or dragged as numbers, not marked while watching the media |
-| Sequence | Slide edits, edits that fill a marked stretch of the sequence | Not started |
+| Sequence | A node slid between its neighbours | Done as an edit, and in the window with the comma and full stop keys, a frame at a time (Shift: ten). Not by dragging |
+| Sequence | A marked stretch of the sequence taken away, closing up or leaving a gap | Done: marked at the playhead (I and O, or the buttons), shown as a band, removed with Delete. Media is not yet fitted to a marked stretch |
 | Sequence | Unlimited undo and redo | Built (200 steps) |
 | Sequence | Markers on nodes | Done: added at the playhead (M), shown in the timeline, named, listed and removed in the inspector |
 | Sequence | A sequence used as media inside another of its event | Done: picture and sound, following the changes made inside. It is named by its place in the event, and timeline documents carry it as media without a file |
@@ -46,17 +47,17 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Sound | The sound of MP4, QuickTime, WAV, AIFF and MP3 media mixed to two channels at the sequence's rate, with gain per node | Built for export (`cutcraft-render`); a file's sound is decoded whole into memory, two hours at most |
 | Sound | Roles for sorting and exporting stems | Free-text label only |
 | Sound | Meters of what is being heard, left and right | Done in the window, as peak level while playing |
-| Sound | Levels that change over time | Done: a node keeps levels at moments of it and moves evenly between them, in decibels; they survive cuts, trims and speed changes. Set from the inspector at the playhead, not drawn on the timeline. FCPXML does not keep them |
+| Sound | Levels that change over time | Done: a node keeps levels at moments of it and moves evenly between them, in decibels; they survive cuts, trims and speed changes. Set from the inspector at the playhead, and shown as a line across the node in the timeline, which cannot be dragged. FCPXML does not keep them |
 | Sound | A node's sound set to a side, and its low or high end cut away | Done (`craft-audio-dsp`): in the mix, movies and sound files, from the inspector and as an edit. Kept by OpenTimelineIO, not by FCPXML. Checked by how loud a tone comes out, not by ear |
 | Sound | Other effects: equaliser bands, compression, reverberation, noise removal | Not started |
 | Exchange | FCPXML 1.9–1.11 and OpenTimelineIO, read and written, with a note for everything not carried | Built |
 | Exchange | Edit decision lists, AAF | Not started (`craft-timeline`, `craft-aaf`) |
-| Output | A sequence written as an MP4 file, H.264 picture and AAC sound, from the window (in the background) and the command line | Built, at three qualities and at the sequence's size or narrower. The command line can write a part of the sequence; the window writes all of it. One container and one pair of codecs |
+| Output | A sequence written as an MP4 file, H.264 picture and AAC sound, from the window (in the background) and the command line | Built, at three qualities and at the sequence's size or narrower, for all of the sequence or a part: the stretch marked in the window, or the times given on the command line. One container and one pair of codecs |
 | Output | One frame of a sequence as a PNG file | Done from the window (the frame at the playhead, at the sequence's size), the command line and for an agent |
 | Output | The sound alone as a WAV file | Done: two channels of 24-bit samples at the sequence's rate, all of the sequence or a part, by naming a file that ends in `.wav` in the window, the command line or the agent's tool. Read back in trials, not listened to |
 | Output | Other codecs and containers | Not started |
 | Interface | Shelf, node settings, sequence view, status line | Built, plain |
-| Interface | Keyboard commands | Built, fixed keys: Space plays, arrows step a frame (Shift: ten) or jump between cuts, Home and End, Delete removes (Shift: leaves a gap), ⌘B cuts, ⌘Z and ⇧⌘Z undo and redo, ⌘S saves. Not yet through the Craft command registry, so they cannot be changed |
+| Interface | Keyboard commands | Built, fixed keys: Space plays, arrows step a frame (Shift: ten) or jump between cuts, Home and End, Delete removes (Shift: leaves a gap), I and O mark a stretch and U unmarks, comma and full stop slide the chosen node, M marks, ⌘B cuts, ⌘Z and ⇧⌘Z undo and redo, ⌘S saves. Not yet through the Craft command registry, so they cannot be changed |
 | Interface | Choosing files in the system's file chooser, and dropping files on the window | Done for opening media and libraries, and for where the library, a timeline document, a movie or a still is written; a name typed without an ending gets the ending of its kind. The choosers are tried in trials with answers given to them, not yet on a screen |
 | Interface | Menus, docking | Not started |
 | Interface | Translation, screen-reader names for the sequence view | Not started |

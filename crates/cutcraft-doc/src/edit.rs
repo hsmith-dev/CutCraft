@@ -57,6 +57,19 @@ pub enum Edit {
         at: Tick,
         all: bool,
     },
+    /// Take a stretch of the spine away, with what is attached in it. With `close` what follows moves earlier to
+    /// close it up; without, a gap holds its place and keeps what was attached.
+    RemoveRange {
+        from: Tick,
+        until: Tick,
+        close: bool,
+    },
+    /// Move a spine node between its neighbours by `delta` (positive is later), keeping what it plays and its length:
+    /// the node before it gets that much longer and the one after it starts that much later, or the other way.
+    Slide {
+        id: NodeId,
+        delta: Tick,
+    },
     /// Hold the frame the spine shows at `at` for `duration`: the node there is cut, and a node showing that one
     /// frame, in silence, goes in at the cut. Everything after follows.
     Freeze {
@@ -389,6 +402,56 @@ impl Sequence {
                 self.pad_to(at);
                 let index = self.split_spine(at);
                 self.spine.insert(index, node);
+            }
+            Edit::RemoveRange { from, until, close } => {
+                let (from, until) = (self.on_grid(from).max(Tick::ZERO), self.on_grid(until).min(self.duration()));
+                if from >= until {
+                    return Err(EditError::NothingToDo);
+                }
+                let first = self.split_spine(from);
+                let last = if until >= self.duration() { self.spine.len() } else { self.split_spine(until) };
+                let removed: Vec<Node> = self.spine.drain(first..last).collect();
+                if !close {
+                    let mut gap = Node::gap(until - from);
+                    gap.id = self.take_id();
+                    let mut offset = Tick::ZERO;
+                    for old in removed {
+                        gap.attached.extend(old.attached.into_iter().map(|attached| Attached { offset: attached.offset + offset, ..attached }));
+                        offset += old.duration;
+                    }
+                    self.spine.insert(first, gap);
+                }
+            }
+            Edit::Slide { id, delta } => {
+                let delta = self.on_grid(delta);
+                let frame = self.frame();
+                let Place::Spine { index } = self.place_of(id).ok_or(EditError::NoSuchNode(id))? else { return Err(EditError::WrongPlace) };
+                if index == 0 || index + 1 >= self.spine.len() {
+                    return Err(EditError::WrongPlace);
+                }
+                let (left, right) = (&self.spine[index - 1], &self.spine[index + 1]);
+                // Neither neighbour gets shorter than a frame, or plays media it does not have.
+                let mut low = frame - left.duration;
+                let mut high = right.duration - frame;
+                if let (_, Some(tail)) = Self::play_room(left, media) {
+                    high = high.min(self.frames_of(left, tail));
+                }
+                if let (Some(head), _) = Self::play_room(right, media) {
+                    low = low.max(-self.frames_of(right, head));
+                }
+                let delta = delta.clamp(low.min(Tick::ZERO), high.max(Tick::ZERO));
+                if delta == Tick::ZERO {
+                    return Err(EditError::NothingToDo);
+                }
+                self.spine[index - 1].duration += delta;
+                end_moves(&mut self.spine[index - 1], delta);
+                let right = &mut self.spine[index + 1];
+                right.duration -= delta;
+                right.shift_keyframes(delta);
+                start_moves(right, delta);
+                for attached in &mut right.attached {
+                    attached.offset = (attached.offset - delta).max(Tick::ZERO);
+                }
             }
             Edit::Freeze { at, duration } => {
                 let (at, duration, frame) = (self.on_grid(at), self.on_grid(duration), self.frame());

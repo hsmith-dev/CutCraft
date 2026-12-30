@@ -41,6 +41,8 @@ pub struct CutCraft {
     find: String,
     /// Whether the shelf leaves out media marked as rejected.
     hide_rejected: bool,
+    /// The stretch of the sequence that is marked, from and to: what Delete takes away and what a movie is made of.
+    range: Option<(Tick, Tick)>,
     /// The media picked on the shelf to group as angles, in the order picked.
     grouping: Vec<AssetId>,
     /// The keywords being typed for a piece of media, as typed.
@@ -381,6 +383,7 @@ impl CutCraft {
             hide_rejected: false,
             keywords: None,
             grouping: Vec::new(),
+            range: None,
             scope: None,
             choosers: Dialogs::new(Wake::none()),
         }
@@ -570,7 +573,9 @@ impl CutCraft {
         let library = self.document.library();
         let (Some(event), Some(sequence)) = (library.events.get(self.at.event).cloned(), library.sequence(self.at).cloned()) else { return };
         let (_, quality, divide) = MOVIES[self.movie_kind.min(MOVIES.len() - 1)];
-        let delivery = Delivery { wide: Some(sequence.format.width / divide), quality, ..Delivery::default() };
+        // A marked stretch is what is written; with none, all of the sequence.
+        let (from, until) = self.range.map_or((Tick::ZERO, None), |(from, until)| (from, Some(until)));
+        let delivery = Delivery { wide: Some(sequence.format.width / divide), quality, from, until };
         let (send, news) = std::sync::mpsc::channel();
         let to = path.clone();
         std::thread::spawn(move || {
@@ -1481,6 +1486,21 @@ impl CutCraft {
                 self.edit(Edit::Attach { at: self.playhead, lane: 2, node });
             }
             ui.separator();
+            if ui.button("Mark from").on_hover_text("Mark a stretch of the sequence from the playhead (I)").clicked() {
+                self.mark_range(Some(self.playhead), None);
+            }
+            if ui.button("Mark to").on_hover_text("Mark a stretch of the sequence up to the playhead (O)").clicked() {
+                self.mark_range(None, Some(self.playhead));
+            }
+            if let Some((from, until)) = self.range {
+                if ui.button("Remove marked").on_hover_text("Take the marked stretch away and close up (Delete; Shift leaves a gap)").clicked() {
+                    self.edit(Edit::RemoveRange { from, until, close: true });
+                    self.range = None;
+                }
+                if ui.button("Unmark").on_hover_text("Forget the marked stretch (U)").clicked() {
+                    self.range = None;
+                }
+            }
             if ui.button("Cut").on_hover_text("Cut everything playing at the playhead in two (⌘B)").clicked() {
                 self.edit(Edit::Cut { at: self.playhead, all: true });
             }
@@ -1500,7 +1520,9 @@ impl CutCraft {
             {
                 self.edit(Edit::Lift { id });
             }
-            ui.separator();
+        });
+        // A row of its own: a slider at the end of a full row of buttons would be pushed out of the window.
+        ui.horizontal(|ui| {
             ui.add(egui::Slider::new(&mut self.zoom, 8.0..=400.0).logarithmic(true).text("Zoom"));
             ui.label(format!("Playhead {:.2} s", self.playhead.seconds()));
         });
@@ -1598,6 +1620,13 @@ impl CutCraft {
                     FontId::proportional(12.0),
                     text,
                 );
+                // The levels of a node's sound are a line across it: higher is louder, from 30 decibels under to 12 over.
+                if node.levels.len() > 1 {
+                    let height = |gain_db: f64| body.bottom() - 2.0 - (body.height() - 4.0) * ((gain_db + 30.0) / 42.0).clamp(0.0, 1.0) as f32;
+                    let along = |offset: Tick| body.left() + body.width() * (offset.0 as f32 / node.duration.0.max(1) as f32).clamp(0.0, 1.0);
+                    let points: Vec<egui::Pos2> = node.levels.iter().map(|level| pos2(along(level.offset), height(level.gain_db))).collect();
+                    painter.add(egui::Shape::line(points, Stroke::new(1.0, text)));
+                }
                 // A keyframe is a small diamond where it is in the node.
                 for keyframe in node.keyframes.iter().filter(|keyframe| keyframe.offset < node.duration) {
                     let x = body.left() + body.width() * (keyframe.offset.0 as f32 / node.duration.0.max(1) as f32);
@@ -1620,6 +1649,14 @@ impl CutCraft {
                 for marker in &node.markers {
                     let x = x_of(placed.start + marker.offset);
                     painter.circle_filled(pos2(x, body.top() + 4.0), 3.0, visuals.warn_fg_color);
+                }
+            }
+            if let Some((from, until)) = self.range {
+                // The marked stretch is a band over the whole height, with a line at each end.
+                let band = Rect::from_min_max(pos2(x_of(from), rect.top()), pos2(x_of(until), rect.bottom()));
+                painter.rect_filled(band, CornerRadius::ZERO, visuals.selection.bg_fill.gamma_multiply(0.25));
+                for x in [band.left(), band.right()] {
+                    painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, visuals.selection.stroke.color));
                 }
             }
             let x = x_of(self.playhead);
@@ -1715,6 +1752,31 @@ impl CutCraft {
     }
 
     /// The keys that work whenever no text field has them.
+    /// Marks where a stretch of the sequence starts, ends, or both. The other end stays, or is the sequence's own;
+    /// a start after the end, or an end before the start, moves the other end out of the way.
+    fn mark_range(&mut self, from: Option<Tick>, until: Option<Tick>) {
+        let Some(sequence) = self.sequence() else { return };
+        let (rate, end) = (sequence.format.rate, sequence.format.rate.snap(sequence.extent()));
+        let (mut start, mut stop) = self.range.unwrap_or((Tick::ZERO, end));
+        if let Some(from) = from {
+            start = rate.snap(from).clamp(Tick::ZERO, end);
+            stop = if stop > start { stop } else { end };
+        }
+        if let Some(until) = until {
+            stop = rate.snap(until).clamp(Tick::ZERO, end);
+            start = if start < stop { start } else { Tick::ZERO };
+        }
+        self.range = (start < stop).then_some((start, stop));
+        self.status = match self.range {
+            Some((start, stop)) => format!(
+                "Marked {:.2} s to {:.2} s. Delete takes it away (Shift leaves a gap), Export writes only it, U unmarks.",
+                start.seconds(),
+                stop.seconds()
+            ),
+            None => "Nothing is marked: the stretch would have no length.".into(),
+        };
+    }
+
     /// Marks the playhead: on the selected node if the playhead is in it, or else on the spine node there.
     fn mark(&mut self) {
         let Some(sequence) = self.sequence() else { return };
@@ -1753,6 +1815,22 @@ impl CutCraft {
             self.save();
         } else if command && pressed(Key::B) {
             self.edit(Edit::Cut { at: self.playhead, all: true });
+        } else if pressed(Key::I) {
+            self.mark_range(Some(self.playhead), None);
+        } else if pressed(Key::O) {
+            self.mark_range(None, Some(self.playhead));
+        } else if pressed(Key::U) {
+            self.range = None;
+        } else if (pressed(Key::Delete) || pressed(Key::Backspace))
+            && let Some((from, until)) = self.range
+        {
+            // A marked stretch is what goes, before any selected node.
+            self.edit(Edit::RemoveRange { from, until, close: !shift });
+            self.range = None;
+        } else if (pressed(Key::Comma) || pressed(Key::Period))
+            && let Some(id) = self.node
+        {
+            self.edit(Edit::Slide { id, delta: if pressed(Key::Comma) { -step } else { step } });
         } else if (pressed(Key::Delete) || pressed(Key::Backspace))
             && let Some(id) = self.node
         {
@@ -2098,6 +2176,54 @@ mod tests {
         assert_eq!(names, ["The turn"], "{}", app.status);
         app.edit(Edit::RemoveMarker { id, offset });
         assert!(app.sequence().unwrap().spine[1].markers.is_empty(), "{}", app.status);
+    }
+
+    /// A stretch marked with I and O is what Delete takes away, and the comma and full stop slide the chosen node.
+    #[test]
+    fn keys_mark_a_stretch_to_take_away_and_slide_a_node() {
+        let mut app = CutCraft::open(None);
+        let second = Tick::from_seconds_f64(1.0);
+        for name in ["First", "Second", "Third"] {
+            app.edit(Edit::Append { node: Node::new(name, Content::Title { text: name.into() }, second + second) });
+        }
+        let context = egui::Context::default();
+        written(&mut app, &context);
+        let (none, shift) = (egui::Modifiers::NONE, egui::Modifiers::SHIFT);
+        // The chosen node moves a frame later: the one before it is longer, the one after it shorter.
+        app.node = app.sequence().map(|sequence| sequence.spine[1].id);
+        key(&mut app, &context, egui::Key::Period, none);
+        let lengths: Vec<f64> = spine(&app).iter().map(|(_, length)| *length).collect();
+        assert!(lengths[0] > 2.0 && lengths[1] == 2.0 && lengths[2] < 2.0, "{lengths:?} {}", app.status);
+        key(&mut app, &context, egui::Key::Comma, none);
+        assert_eq!(spine(&app).iter().map(|(_, length)| *length).collect::<Vec<_>>(), [2.0, 2.0, 2.0]);
+
+        // An end marked before the start is no stretch: the start gives way.
+        app.playhead = second * 3;
+        key(&mut app, &context, egui::Key::I, none);
+        assert_eq!(app.range, Some((second * 3, second * 6)), "from the playhead to the end");
+        app.playhead = second;
+        key(&mut app, &context, egui::Key::O, none);
+        assert_eq!(app.range, Some((Tick::ZERO, second)));
+        key(&mut app, &context, egui::Key::I, none);
+        assert_eq!(app.range, Some((second, second * 6)));
+        app.playhead = second * 3;
+        key(&mut app, &context, egui::Key::O, none);
+        assert_eq!(app.range, Some((second, second * 3)));
+        // The marked stretch goes before the chosen node does, leaving a gap with Shift and closing up without.
+        key(&mut app, &context, egui::Key::Delete, shift);
+        assert_eq!(app.range, None);
+        let left: Vec<(String, f64)> = spine(&app);
+        assert_eq!(left.iter().map(|(_, length)| *length).sum::<f64>(), 6.0, "{left:?}");
+        assert_eq!(left.len(), 4, "the first second, a gap, the fourth second, and the third node: {left:?}");
+        key(&mut app, &context, egui::Key::Z, egui::Modifiers::COMMAND);
+        app.range = Some((second, second * 3));
+        key(&mut app, &context, egui::Key::Delete, none);
+        assert_eq!(spine(&app).iter().map(|(_, length)| *length).collect::<Vec<_>>(), [1.0, 1.0, 2.0], "{}", app.status);
+        // U forgets the stretch.
+        key(&mut app, &context, egui::Key::I, none);
+        assert!(app.range.is_some());
+        key(&mut app, &context, egui::Key::U, none);
+        assert_eq!(app.range, None);
     }
 
     /// Files chosen in the system's chooser are added as media, a chosen library is opened, and unsaved work is kept.
