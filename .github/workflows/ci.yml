@@ -1,0 +1,43 @@
+name: CI
+
+# The checks of every push to main and every pull request, on Linux, macOS and Windows, through the
+# Craft suite's shared gate workflow. Each system also builds the window and the command line for
+# release and uploads them, so a run's page has a build to try on each system.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a PR branch cancels its older run; every push to main runs to the end.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  gate:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-24.04","macos-15","windows-latest"]'
+      # CutCraft builds without craft-fonts and builds nothing for the web.
+      craft-fonts-ref: ""
+      targets: ""
+      timeout-minutes: 90
+      # What winit, wgpu and the file chooser need to build on Linux, and ALSA for sound.
+      packages: >-
+        pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
+        libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev libasound2-dev
+      command: |
+        cargo fmt --check
+        cargo clippy --workspace --all-targets --locked -- -D warnings
+        cargo test --workspace --locked
+        cargo build --release --locked -p cutcraft -p cutcraft-cli
+        exe=""
+        if [ "$RUNNER_OS" = "Windows" ]; then exe=".exe"; fi
+        mkdir -p target/dist
+        cp "target/release/cutcraft$exe" "target/release/cutcraft-cli$exe" target/dist/
+      artifact-name: cutcraft
+      artifact-path: target/dist/*
