@@ -23,7 +23,7 @@ use craft_timeline::interchange::{
 use craft_timeline::{ExportOptions, FcpxmlVersion, Format as DocFormat, ImportOptions, Report};
 
 use crate::edit::{Edit, MediaLengths};
-use crate::model::{Asset, AssetId, AudioInfo, Content, Crop, Event, Format, Library, Marker, Node, Placement, Sequence, VideoInfo};
+use crate::model::{Asset, AssetId, AudioInfo, Colour, Content, Crop, Event, Format, Library, Marker, Node, Placement, Sequence, VideoInfo};
 
 /// The name CutCraft's own data goes under in documents that can carry it.
 const NAMESPACE: &str = "cutcraft";
@@ -68,6 +68,8 @@ struct Extra {
     placement: Option<Placement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     crop: Option<Crop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    colour: Option<Colour>,
     #[serde(default, skip_serializing_if = "is_zero")]
     fade_in: Tick,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -90,6 +92,7 @@ fn extra_of(node: &Node) -> Option<String> {
         title,
         placement: (node.placement != Placement::default()).then_some(node.placement),
         crop: (node.crop != Crop::default()).then_some(node.crop),
+        colour: (node.colour != Colour::default()).then_some(node.colour),
         fade_in: node.fade_in,
         fade_out: node.fade_out,
         dissolve: node.dissolve,
@@ -275,8 +278,9 @@ pub fn write(event: &Event, sequence: &Sequence, document: Document, report: &mu
         for placed in sequence.placed() {
             let node = placed.node;
             let fades = [node.fade_in, node.fade_out, node.dissolve].iter().any(|time| *time > Tick::ZERO);
-            if node.placement != Placement::default() || node.crop != Crop::default() || fades || !node.role.is_empty() {
-                report.warn(format!("the placement, crop, fades, dissolve and role of \"{}\" are not kept", node.name));
+            let picture = node.placement != Placement::default() || node.crop != Crop::default() || node.colour != Colour::default();
+            if picture || fades || !node.role.is_empty() {
+                report.warn(format!("the placement, crop, colour, fades, dissolve and role of \"{}\" are not kept", node.name));
             }
         }
     }
@@ -322,6 +326,7 @@ fn node_of(project: &Project, clip: &TrackItem, assets: &BTreeMap<ItemId, AssetI
     // These come from a file anyone could have written: what is out of range is left at its usual setting.
     node.placement = extra.placement.filter(Placement::is_valid).unwrap_or_default();
     node.crop = extra.crop.filter(Crop::is_valid).unwrap_or_default();
+    node.colour = extra.colour.filter(Colour::is_valid).unwrap_or_default();
     if extra.fade_in >= Tick::ZERO && extra.fade_out >= Tick::ZERO && extra.fade_in.saturating_add(extra.fade_out) <= node.duration {
         (node.fade_in, node.fade_out) = (extra.fade_in, extra.fade_out);
     }

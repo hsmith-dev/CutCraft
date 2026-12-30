@@ -144,6 +144,37 @@ pub struct Crop {
     pub bottom: f64,
 }
 
+/// How a node's picture is made lighter, stronger or warmer.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Colour {
+    /// How much more light, in stops: each stop doubles it.
+    pub exposure: f64,
+    /// How far tones are pushed from middle grey: 1 leaves them, 0 makes the picture grey.
+    pub contrast: f64,
+    /// How strong the colours are: 1 leaves them, 0 leaves only light and dark.
+    pub saturation: f64,
+    /// Towards orange above 0 and towards blue below, from -1 to 1.
+    pub warmth: f64,
+}
+
+impl Default for Colour {
+    fn default() -> Colour {
+        Colour { exposure: 0.0, contrast: 1.0, saturation: 1.0, warmth: 0.0 }
+    }
+}
+
+impl Colour {
+    /// Whether every part is a number in the range an edit takes.
+    pub fn is_valid(&self) -> bool {
+        [self.exposure, self.contrast, self.saturation, self.warmth].iter().all(|value| value.is_finite())
+            && self.exposure.abs() <= 8.0
+            && (0.0..=4.0).contains(&self.contrast)
+            && (0.0..=4.0).contains(&self.saturation)
+            && self.warmth.abs() <= 1.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Node {
@@ -162,6 +193,8 @@ pub struct Node {
     pub placement: Placement,
     #[serde(default)]
     pub crop: Crop,
+    #[serde(default)]
+    pub colour: Colour,
     /// How long the node takes to come up from nothing at its start, picture and sound.
     #[serde(default)]
     pub fade_in: Tick,
@@ -193,6 +226,7 @@ impl Node {
             role: String::new(),
             placement: Placement::default(),
             crop: Crop::default(),
+            colour: Colour::default(),
             fade_in: Tick::ZERO,
             fade_out: Tick::ZERO,
             dissolve: Tick::ZERO,

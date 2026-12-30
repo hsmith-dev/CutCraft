@@ -293,13 +293,17 @@ fn picture_settings_outside_their_range_are_refused() {
     let placement = cutcraft_doc::Placement { scale: 0.0, ..Default::default() };
     assert_eq!(sequence.apply(Edit::SetPlacement { id: a, placement }, &media()), Err(EditError::BadValue));
     assert_eq!(sequence.apply(Edit::SetFades { id: a, fade_in: frames(30), fade_out: frames(30) }, &media()), Err(EditError::BadValue));
+    for colour in [cutcraft_doc::Colour { exposure: f64::NAN, ..Default::default() }, cutcraft_doc::Colour { saturation: -0.5, ..Default::default() }]
+    {
+        assert_eq!(sequence.apply(Edit::SetColour { id: a, colour }, &media()), Err(EditError::BadValue));
+    }
     assert_eq!(sequence, before);
     sequence.apply(Edit::SetFades { id: a, fade_in: frames(24), fade_out: frames(24) }, &media()).unwrap();
     sequence.apply(Edit::SetCrop { id: a, crop: crop(0.25, 0.25) }, &media()).unwrap();
     // A library written before these settings existed reads with none of them set.
     let mut old = serde_json::to_value(&before).unwrap();
     for node in old["spine"].as_array_mut().unwrap() {
-        for key in ["placement", "crop", "fadeIn", "fadeOut", "dissolve"] {
+        for key in ["placement", "crop", "colour", "fadeIn", "fadeOut", "dissolve"] {
             node.as_object_mut().unwrap().remove(key);
         }
     }
@@ -314,6 +318,7 @@ fn documents_keep_how_a_node_is_placed_faded_and_dissolved() {
     let node = &mut event.sequences[0].spine[index];
     node.placement = cutcraft_doc::Placement { x: 0.25, y: -0.125, scale: 0.5, rotation: 30.0 };
     node.crop = cutcraft_doc::Crop { left: 0.125, ..Default::default() };
+    node.colour = cutcraft_doc::Colour { exposure: 0.5, contrast: 1.25, saturation: 0.75, warmth: -0.25 };
     (node.fade_in, node.fade_out, node.dissolve) = (frames(2), frames(4), frames(2));
     let (name, wrote) = (node.name.clone(), node.clone());
     // FCPXML has nowhere to keep them, and says so.
@@ -327,7 +332,7 @@ fn documents_keep_how_a_node_is_placed_faded_and_dissolved() {
         let read = interchange::read(&text, document, "Read", &mut Library::new("Read"), &mut report).unwrap();
         let placed = read.sequences[0].placed();
         let got = placed.iter().find(|placed| placed.node.name == name).unwrap().node;
-        assert_eq!((got.placement, got.crop), (wrote.placement, wrote.crop), "{document:?}");
+        assert_eq!((got.placement, got.crop, got.colour), (wrote.placement, wrote.crop, wrote.colour), "{document:?}");
         assert_eq!((got.fade_in, got.fade_out, got.dissolve), (wrote.fade_in, wrote.fade_out, wrote.dissolve), "{document:?}");
         // A document that asks for what no edit would allow is read without it.
         let bad = text.replace("0.125", "7.5");

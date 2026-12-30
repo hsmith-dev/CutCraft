@@ -608,6 +608,21 @@ impl CutCraft {
         if ui.text_edit_singleline(&mut role).changed() {
             self.edit(Edit::SetRole { id, role });
         }
+        ui.separator();
+        ui.label("Colour");
+        let mut colour = node.colour;
+        let mut coloured = false;
+        coloured |= ui.add(egui::Slider::new(&mut colour.exposure, -4.0..=4.0).text("Exposure (stops)")).changed();
+        coloured |= ui.add(egui::Slider::new(&mut colour.contrast, 0.0..=2.0).text("Contrast")).changed();
+        coloured |= ui.add(egui::Slider::new(&mut colour.saturation, 0.0..=2.0).text("Saturation")).changed();
+        coloured |= ui.add(egui::Slider::new(&mut colour.warmth, -1.0..=1.0).text("Warmth")).changed();
+        if coloured {
+            self.edit(Edit::SetColour { id, colour });
+        }
+        if ui.button("Reset colour").clicked() {
+            self.edit(Edit::SetColour { id, colour: Default::default() });
+        }
+        ui.separator();
         ui.label(format!("Length {:.2} s", node.duration.seconds()));
         let frame = self.sequence().map_or(Tick(1), |sequence| sequence.format.rate.frame_duration());
         ui.horizontal(|ui| {

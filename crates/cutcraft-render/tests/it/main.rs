@@ -6,7 +6,7 @@ mod made;
 use std::path::PathBuf;
 
 use cutcraft_doc::{
-    Asset, AssetId, AudioInfo, Content, Crop, Edit, Event, Format, FrameRate, MediaLengths, Node, Placement, Sequence, Tick, VideoInfo,
+    Asset, AssetId, AudioInfo, Colour, Content, Crop, Edit, Event, Format, FrameRate, MediaLengths, Node, Placement, Sequence, Tick, VideoInfo,
 };
 use cutcraft_media::{Movie, probe};
 use cutcraft_render::{ExportError, Renderer, export};
@@ -222,4 +222,53 @@ fn a_dissolve_shows_both_nodes_across_the_cut() {
     assert!(light(&renderer.frame(&event, &cut, after).rgba) > 0, "the first node plays on past the cut");
     assert_eq!(light(&renderer.frame(&event, &cut, Tick::from_seconds_f64(1.5)).rgba), 0, "and is gone after the dissolve");
     assert_eq!(light(&renderer.frame(&event, &cut, Tick::from_seconds_f64(0.5)).rgba), whole, "and whole before it");
+}
+
+/// The red, green and blue in a frame.
+fn channels(frame: &cutcraft_render::Frame) -> [u64; 3] {
+    let mut sums = [0; 3];
+    for pixel in frame.rgba.as_chunks::<4>().0 {
+        for (sum, value) in sums.iter_mut().zip(pixel) {
+            *sum += u64::from(*value);
+        }
+    }
+    sums
+}
+
+#[test]
+fn colour_settings_change_light_tone_and_colour() {
+    let event = Event::new("Event");
+    let mut cut = sequence(320, 180);
+    let second = Tick::from_seconds_f64(1.0);
+    cut.apply(Edit::Append { node: Node::new("Words", Content::Title { text: "Hello".into() }, second) }, &MediaLengths::new()).unwrap();
+    let id = cut.spine[0].id;
+    let mut renderer = Renderer::new();
+    let mut with = |colour: Colour| {
+        cut.apply(Edit::SetColour { id, colour }, &MediaLengths::new()).unwrap();
+        renderer.frame(&event, &cut, Tick::ZERO)
+    };
+    let plain = with(Colour::default());
+    let [red, green, blue] = channels(&plain);
+    assert!(red > 0 && red == green && green == blue, "white letters: {red}, {green}, {blue}");
+
+    // White has no room to get lighter, so the rest starts from a stop under it.
+    let under = Colour { exposure: -1.0, ..Colour::default() };
+    let darker = with(under);
+    assert!(light(&darker.rgba) < light(&plain.rgba) && light(&darker.rgba) > 0);
+
+    let [red, green, blue] = channels(&with(Colour { warmth: -0.5, ..under }));
+    assert!(blue > green && green > red, "cooler is bluer: {red}, {green}, {blue}");
+    let warm = Colour { warmth: 0.5, ..under };
+    let [red, green, blue] = channels(&with(warm));
+    assert!(red > green && green > blue, "warmer is redder: {red}, {green}, {blue}");
+
+    // With no saturation the warmth has nothing left to show.
+    let grey = with(Colour { saturation: 0.0, ..warm });
+    assert!(grey.rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[0] == pixel[1] && pixel[1] == pixel[2]));
+    assert!(light(&grey.rgba) > 0);
+
+    // More contrast pushes a light tone lighter, and none leaves middle grey.
+    assert!(light(&with(Colour { contrast: 2.0, ..under }).rgba) > light(&darker.rgba));
+    let flat = light(&with(Colour { contrast: 0.0, ..Colour::default() }).rgba);
+    assert!(flat > 0 && flat < light(&darker.rgba));
 }

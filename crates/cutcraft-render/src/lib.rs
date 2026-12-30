@@ -16,7 +16,7 @@ use std::path::Path;
 
 use craft_media::isobmff::{AvcConfig, Brand, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use craft_video::h264::{Encoder, EncoderConfig, PacketFormat, RateControl, YuvFrame};
-use cutcraft_doc::{Content, Crop, Event, NodeId, Placement, Sequence, Tick};
+use cutcraft_doc::{Colour, Content, Crop, Event, NodeId, Placement, Sequence, Tick};
 
 mod text;
 use cutcraft_media::{Movie, Picture, Sound};
@@ -75,8 +75,61 @@ enum Size {
     Own,
 }
 
-/// Lays `over` on `frame` at `opacity`: placed, turned and cropped as the node says.
-fn lay(frame: &mut Frame, over: &Picture, size: Size, placement: Placement, crop: Crop, opacity: f64) {
+/// How a picture looks: where it sits, what is cut away, how it is coloured and how much of what is under it shows.
+#[derive(Clone, Copy)]
+struct Look {
+    placement: Placement,
+    crop: Crop,
+    colour: Colour,
+    opacity: f64,
+}
+
+/// A [`Colour`] worked out for every value a channel can have. Exposure and warmth change how much light there
+/// is, so they are applied to light itself and not to the stored values, which are curved for the eye.
+struct Grade {
+    /// What each stored value of red, green and blue becomes, 0 to 255.
+    curves: [[f32; 256]; 3],
+    saturation: f64,
+}
+
+impl Grade {
+    /// `None` for the usual settings, which change nothing.
+    fn of(colour: Colour) -> Option<Grade> {
+        if colour == Colour::default() {
+            return None;
+        }
+        let light = |stored: f64| if stored <= 0.04045 { stored / 12.92 } else { ((stored + 0.055) / 1.055).powf(2.4) };
+        let stored = |light: f64| if light <= 0.003_130_8 { light * 12.92 } else { 1.055 * light.powf(1.0 / 2.4) - 0.055 };
+        // Warmth gives red what it takes from blue.
+        let gains = [colour.warmth / 2.0, 0.0, -colour.warmth / 2.0].map(|stops| 2f64.powf(colour.exposure + stops));
+        let mut curves = [[0.0; 256]; 3];
+        for (curve, gain) in curves.iter_mut().zip(gains) {
+            for (value, out) in curve.iter_mut().enumerate() {
+                let lit = stored((light(value as f64 / 255.0) * gain).clamp(0.0, 1.0));
+                *out = (((lit - 0.5) * colour.contrast + 0.5).clamp(0.0, 1.0) * 255.0) as f32;
+            }
+        }
+        Some(Grade { curves, saturation: colour.saturation })
+    }
+
+    /// The colour of one pixel, each channel 0 to 255.
+    fn apply(&self, pixel: [f64; 3]) -> [f64; 3] {
+        let mut out = [0.0; 3];
+        for (channel, value) in pixel.into_iter().enumerate() {
+            let value = value.clamp(0.0, 255.0);
+            let (low, part) = (value.floor() as usize, value.fract());
+            let curve = &self.curves[channel];
+            out[channel] = f64::from(curve[low]) * (1.0 - part) + f64::from(curve[(low + 1).min(255)]) * part;
+        }
+        let grey = 0.2126 * out[0] + 0.7152 * out[1] + 0.0722 * out[2];
+        out.map(|value| (grey + (value - grey) * self.saturation).clamp(0.0, 255.0))
+    }
+}
+
+/// Lays `over` on `frame`, placed, turned, cropped and coloured as `look` says.
+fn lay(frame: &mut Frame, over: &Picture, size: Size, look: Look) {
+    let Look { placement, crop, colour, opacity } = look;
+    let grade = Grade::of(colour);
     if over.width == 0 || over.height == 0 || over.rgba.len() < over.width as usize * over.height as usize * 4 {
         return;
     }
@@ -130,9 +183,11 @@ fn lay(frame: &mut Frame, over: &Picture, size: Size, placement: Placement, crop
             };
             let cover = read(3) / 255.0 * opacity * inside;
             let out = (y * frame.width as usize + x) * 4;
-            for channel in 0..3 {
+            let pixel = [read(0), read(1), read(2)];
+            let pixel = grade.as_ref().map_or(pixel, |grade| grade.apply(pixel));
+            for (channel, value) in pixel.into_iter().enumerate() {
                 let under = f64::from(frame.rgba[out + channel]);
-                frame.rgba[out + channel] = (read(channel) * cover + under * (1.0 - cover)).round().clamp(0.0, 255.0) as u8;
+                frame.rgba[out + channel] = (value * cover + under * (1.0 - cover)).round().clamp(0.0, 255.0) as u8;
             }
         }
     }
@@ -165,7 +220,7 @@ impl Renderer {
         playing.sort_by_key(|(span, _)| span.lane);
         for (span, level) in playing {
             let node = span.node;
-            let opacity = node.opacity * level;
+            let look = Look { placement: node.placement, crop: node.crop, colour: node.colour, opacity: node.opacity * level };
             match &node.content {
                 Content::Gap => {}
                 Content::Title { text } => {
@@ -176,7 +231,7 @@ impl Renderer {
                         *title = Title { text: text.clone(), size, drawn: text::picture(text, size as f32) };
                     }
                     if let Some((picture, missing)) = &title.drawn {
-                        lay(&mut frame, picture, Size::Own, node.placement, node.crop, opacity);
+                        lay(&mut frame, picture, Size::Own, look);
                         if *missing > 0 {
                             frame.notes.push(format!("the title \"{}\" has {missing} characters the title font cannot draw", node.name));
                         }
@@ -202,7 +257,7 @@ impl Renderer {
                         Err(error) => Err(error.clone()),
                     };
                     match picture {
-                        Ok(picture) => lay(&mut frame, picture, Size::Fit, node.placement, node.crop, opacity),
+                        Ok(picture) => lay(&mut frame, picture, Size::Fit, look),
                         Err(error) => frame.notes.push(format!("{path}: {error}")),
                     }
                 }

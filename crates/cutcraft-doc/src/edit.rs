@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use craft_time::Tick;
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AssetId, Attached, Content, Crop, Marker, Node, NodeId, Place, Placement, Sequence};
+use crate::model::{AssetId, Attached, Colour, Content, Crop, Marker, Node, NodeId, Place, Placement, Sequence};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,6 +105,11 @@ pub enum Edit {
     SetCrop {
         id: NodeId,
         crop: Crop,
+    },
+    /// Make the node's picture lighter or darker, stronger or weaker in tone and colour, warmer or cooler.
+    SetColour {
+        id: NodeId,
+        colour: Colour,
     },
     /// Bring the node up from nothing over `fade_in` and down to nothing over `fade_out`.
     SetFades {
@@ -512,6 +517,12 @@ impl Sequence {
                     return Err(EditError::BadValue);
                 }
                 self.node_mut(id).ok_or(EditError::NoSuchNode(id))?.placement = Placement { rotation: placement.rotation % 360.0, ..placement };
+            }
+            Edit::SetColour { id, colour } => {
+                if !colour.is_valid() {
+                    return Err(EditError::BadValue);
+                }
+                self.node_mut(id).ok_or(EditError::NoSuchNode(id))?.colour = colour;
             }
             Edit::SetCrop { id, crop } => {
                 if !crop.is_valid() {
