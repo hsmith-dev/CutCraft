@@ -41,6 +41,10 @@ pub struct CutCraft {
     find: String,
     /// Whether the shelf leaves out media marked as rejected.
     hide_rejected: bool,
+    /// Whether the preview shows the frame under the pointer while it is over the sequence view.
+    skimming: bool,
+    /// The moment under the pointer, while skimming.
+    skim: Option<Tick>,
     /// The small pictures and sound shapes the timeline's nodes show.
     glances: crate::glance::Glances,
     /// The stretch of the sequence that is marked, from and to: what Delete takes away and what a movie is made of.
@@ -398,6 +402,8 @@ impl CutCraft {
             grouping: Vec::new(),
             range: None,
             glances: Default::default(),
+            skimming: false,
+            skim: None,
             scope: None,
             choosers: Dialogs::new(Wake::none()),
         }
@@ -1331,7 +1337,7 @@ impl CutCraft {
         let playing = self.playing();
         let library = self.document.library();
         if let (Some(event), Some(sequence)) = (library.events.get(self.at.event), library.sequence(self.at)) {
-            let time = sequence.format.rate.snap(self.playhead);
+            let time = sequence.format.rate.snap(self.skim.unwrap_or(self.playhead));
             // No more pixels than the preview has room for, in steps so that resizing does not render each frame anew.
             let wide = ((rect.width() * ui.ctx().pixels_per_point()) as u32).next_multiple_of(160).clamp(160, 1920);
             if let Some((wanted, frame)) = self.viewer.take() {
@@ -1543,6 +1549,8 @@ impl CutCraft {
         // A row of its own: a slider at the end of a full row of buttons would be pushed out of the window.
         ui.horizontal(|ui| {
             ui.add(egui::Slider::new(&mut self.zoom, 8.0..=400.0).logarithmic(true).text("Zoom"));
+            ui.checkbox(&mut self.skimming, "Skim")
+                .on_hover_text("Show the frame under the pointer while it is over the sequence, without moving the playhead");
             ui.label(format!("Playhead {:.2} s", self.playhead.seconds()));
         });
     }
@@ -1728,6 +1736,12 @@ impl CutCraft {
                 && hit_at(over).is_some_and(|(_, grip)| grip != Grip::Body)
             {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            // Skimming: the preview shows the moment under the pointer, marked by a thin line. Not while playing or dragging.
+            self.skim = response.hover_pos().filter(|_| self.skimming && !self.running && self.drag.is_none()).map(|over| time_at(over.x));
+            if let Some(skim) = self.skim {
+                let x = x_of(skim);
+                painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(1.0, visuals.text_color()));
             }
             let (origin, latest) = ui.input(|input| (input.pointer.press_origin(), input.pointer.latest_pos()));
             if response.drag_started() {
@@ -2237,6 +2251,37 @@ mod tests {
         assert_eq!(names, ["The turn"], "{}", app.status);
         app.edit(Edit::RemoveMarker { id, offset });
         assert!(app.sequence().unwrap().spine[1].markers.is_empty(), "{}", app.status);
+    }
+
+    /// With skimming on, the moment under the pointer is what the preview is asked for, and the playhead stays.
+    #[test]
+    fn the_preview_follows_the_pointer_over_the_sequence_while_skimming() {
+        let mut app = CutCraft::open(None);
+        let second = Tick::from_seconds_f64(1.0);
+        app.edit(Edit::Append { node: Node::new("Words", Content::Title { text: "Hello".into() }, second * 4) });
+        let context = egui::Context::default();
+        let all = written(&mut app, &context);
+        // The ruler says where each second is.
+        let mark = |label: &str| all.iter().find(|(_, text)| text == label).map(|(at, _)| *at).unwrap();
+        let (two, three) = (mark("2 s"), mark("3 s"));
+        let over = pos2((two.x + three.x) / 2.0, two.y + 40.0);
+        frame(&mut app, &context, vec![egui::Event::PointerMoved(over)]);
+        frame(&mut app, &context, Vec::new());
+        assert_eq!(app.skim, None, "not unless skimming is on");
+        app.skimming = true;
+        frame(&mut app, &context, Vec::new());
+        frame(&mut app, &context, Vec::new());
+        let skim = app.skim.unwrap();
+        assert!(skim > second * 2 && skim < second * 3, "{}", skim.seconds());
+        assert_eq!(app.playhead, Tick::ZERO);
+        assert!(
+            app.viewer.coming.as_ref().is_some_and(|coming| coming.time == skim)
+                || app.viewer.shown.as_ref().is_some_and(|shown| shown.0.time == skim)
+        );
+        // Playing takes the preview back.
+        app.running = true;
+        frame(&mut app, &context, Vec::new());
+        assert_eq!(app.skim, None);
     }
 
     /// A node of a movie in the sequence view gets its small picture and the shape of its sound, without being asked.
