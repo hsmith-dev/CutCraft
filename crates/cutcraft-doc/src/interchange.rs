@@ -75,6 +75,8 @@ struct Extra {
     colour: Option<Colour>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     keyframes: Vec<Keyframe>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    smooth: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     levels: Vec<crate::model::Level>,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -109,6 +111,7 @@ fn extra_of(node: &Node) -> Option<String> {
         crop: (node.crop != Crop::default()).then_some(node.crop),
         colour: (node.colour != Colour::default()).then_some(node.colour),
         keyframes: node.keyframes.clone(),
+        smooth: node.smooth,
         levels: node.levels.clone(),
         fade_in: node.fade_in,
         fade_out: node.fade_out,
@@ -362,6 +365,7 @@ fn node_of(project: &Project, clip: &TrackItem, assets: &BTreeMap<ItemId, AssetI
     node.keyframes = extra.keyframes.into_iter().filter(Keyframe::is_valid).collect();
     node.keyframes.sort_by_key(|keyframe| keyframe.offset);
     node.keyframes.dedup_by_key(|keyframe| keyframe.offset);
+    node.smooth = extra.smooth;
     node.levels = extra.levels.into_iter().filter(crate::model::Level::is_valid).collect();
     node.levels.sort_by_key(|level| level.offset);
     node.levels.dedup_by_key(|level| level.offset);

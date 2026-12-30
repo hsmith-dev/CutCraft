@@ -320,6 +320,9 @@ pub struct Node {
     /// `placement` and `opacity`.
     #[serde(default)]
     pub keyframes: Vec<Keyframe>,
+    /// Between keyframes the picture starts gently and stops gently, where otherwise it moves evenly.
+    #[serde(default)]
+    pub smooth: bool,
     /// The node's loudness over time, earliest first. While there are any, they stand in place of `gain_db`.
     #[serde(default)]
     pub levels: Vec<Level>,
@@ -358,6 +361,7 @@ impl Node {
         let Some(pair) = self.keyframes.windows(2).find(|pair| offset < pair[1].offset) else { return (last.placement, last.opacity) };
         let (from, to) = (&pair[0], &pair[1]);
         let part = (offset - from.offset).0 as f64 / (to.offset - from.offset).0.max(1) as f64;
+        let part = if self.smooth { part * part * (3.0 - 2.0 * part) } else { part };
         let between = |a: f64, b: f64| a + (b - a) * part;
         let placement = Placement {
             x: between(from.placement.x, to.placement.x),
@@ -427,6 +431,7 @@ impl Node {
             transition: Transition::Dissolve,
             markers: Vec::new(),
             keyframes: Vec::new(),
+            smooth: false,
             levels: Vec::new(),
             takes: Vec::new(),
             attached: Vec::new(),

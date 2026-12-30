@@ -886,6 +886,12 @@ impl CutCraft {
             if let (true, Some(offset)) = (add.clicked(), inside) {
                 self.edit(Edit::SetKeyframe { id, keyframe: Keyframe { offset, placement, opacity } });
             }
+            let mut smooth = node.smooth;
+            if !node.keyframes.is_empty()
+                && ui.checkbox(&mut smooth, "Gently").on_hover_text("Between keyframes the picture starts and stops gently").changed()
+            {
+                self.edit(Edit::SetSmooth { id, smooth });
+            }
             for keyframe in &node.keyframes {
                 let remove = ui.small_button(format!("{:.2} s ✕", keyframe.offset.seconds())).on_hover_text("Remove this keyframe");
                 if remove.clicked() {

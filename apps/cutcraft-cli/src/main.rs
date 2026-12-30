@@ -230,6 +230,7 @@ fn examples() -> Vec<Edit> {
         Edit::SetSpeed { id, speed: 2.0 },
         Edit::SetKeyframe { id, keyframe: cutcraft_doc::Keyframe { offset: Tick::ZERO, placement: Default::default(), opacity: 1.0 } },
         Edit::RemoveKeyframe { id, offset: Tick::ZERO },
+        Edit::SetSmooth { id, smooth: true },
         Edit::AddTake { id, take: cutcraft_doc::Take { name: "Take 2".into(), content: Content::Title { text: "Again".into() } } },
         Edit::ChooseTake { id, take: 0 },
         Edit::RemoveTake { id, take: 0 },

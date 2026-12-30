@@ -488,3 +488,20 @@ fn a_node_keeps_other_takes_and_shows_the_one_chosen() {
     cut.apply(Edit::RemoveTake { id, take: 0 }, &media).unwrap();
     assert!(cut.spine[0].takes.is_empty());
 }
+
+#[test]
+fn a_gentle_move_starts_and_ends_slower_and_meets_the_even_one_at_the_keyframes_and_half_way() {
+    let mut cut = Sequence::new("Cut", Format::default());
+    cut.apply(Edit::Append { node: Node::new("Words", Content::Title { text: "Words".into() }, frames(48)) }, &media()).unwrap();
+    let id = cut.spine[0].id;
+    for keyframe in [key(0, 0.0, 1.0), key(40, 1.0, 1.0)] {
+        cut.apply(Edit::SetKeyframe { id, keyframe }, &media()).unwrap();
+    }
+    let across = |cut: &Sequence, frame: i64| cut.spine[0].pose_at(frames(frame)).0.x;
+    let even = [0, 10, 20, 30, 40].map(|frame| across(&cut, frame));
+    cut.apply(Edit::SetSmooth { id, smooth: true }, &media()).unwrap();
+    cut.apply(Edit::SetSmooth { id, smooth: true }, &media()).unwrap_err();
+    let gentle = [0, 10, 20, 30, 40].map(|frame| across(&cut, frame));
+    assert!(gentle[0] == even[0] && gentle[4] == even[4] && (gentle[2] - even[2]).abs() < 1.0e-9);
+    assert!(gentle[1] < even[1] && gentle[3] > even[3], "{gentle:?} against {even:?}");
+}

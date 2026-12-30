@@ -110,6 +110,11 @@ pub enum Edit {
         id: NodeId,
         offset: Tick,
     },
+    /// Whether the picture starts and stops gently between keyframes, where otherwise it moves evenly.
+    SetSmooth {
+        id: NodeId,
+        smooth: bool,
+    },
     /// Give a node another take: something else it could show in the same place. The node goes on showing what it did.
     AddTake {
         id: NodeId,
@@ -783,6 +788,13 @@ impl Sequence {
                 if node.levels.len() == before {
                     return Err(EditError::NothingToDo);
                 }
+            }
+            Edit::SetSmooth { id, smooth } => {
+                let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;
+                if node.smooth == smooth {
+                    return Err(EditError::NothingToDo);
+                }
+                node.smooth = smooth;
             }
             Edit::RemoveKeyframe { id, offset } => {
                 let offset = self.on_grid(offset);
