@@ -363,11 +363,27 @@ pub struct Colour {
     pub saturation: f64,
     /// Towards orange above 0 and towards blue below, from -1 to 1.
     pub warmth: f64,
+    /// What is added to the red, green and blue of the whole picture, which shows most in its shadows: the offset
+    /// of an ASC colour decision list. 0 adds nothing.
+    #[serde(default)]
+    pub shadows: [f64; 3],
+    /// How the middle tones of red, green and blue are bent, 1 leaving them: above 1 lightens them. The power of
+    /// a colour decision list is one over this.
+    #[serde(default = "ones")]
+    pub midtones: [f64; 3],
+    /// What the red, green and blue are multiplied by, which shows most in the highlights: the slope of a colour
+    /// decision list. 1 leaves them.
+    #[serde(default = "ones")]
+    pub highlights: [f64; 3],
+}
+
+fn ones() -> [f64; 3] {
+    [1.0; 3]
 }
 
 impl Default for Colour {
     fn default() -> Colour {
-        Colour { exposure: 0.0, contrast: 1.0, saturation: 1.0, warmth: 0.0 }
+        Colour { exposure: 0.0, contrast: 1.0, saturation: 1.0, warmth: 0.0, shadows: [0.0; 3], midtones: ones(), highlights: ones() }
     }
 }
 
@@ -375,6 +391,9 @@ impl Colour {
     /// Whether every part is a number in the range an edit takes.
     pub fn is_valid(&self) -> bool {
         [self.exposure, self.contrast, self.saturation, self.warmth].iter().all(|value| value.is_finite())
+            && self.shadows.iter().all(|value| (-1.0..=1.0).contains(value))
+            && self.midtones.iter().all(|value| (0.25..=4.0).contains(value))
+            && self.highlights.iter().all(|value| (0.0..=4.0).contains(value))
             && self.exposure.abs() <= 8.0
             && (0.0..=4.0).contains(&self.contrast)
             && (0.0..=4.0).contains(&self.saturation)

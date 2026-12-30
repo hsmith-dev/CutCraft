@@ -319,7 +319,17 @@ fn examples() -> Vec<Edit> {
         Edit::SetOpacity { id, opacity: 0.5 },
         Edit::SetPlacement { id, placement: cutcraft_doc::Placement { x: 0.25, y: -0.25, scale: 0.5, rotation: 15.0 } },
         Edit::SetCrop { id, crop: cutcraft_doc::Crop { left: 0.1, top: 0.0, right: 0.1, bottom: 0.0 } },
-        Edit::SetColour { id, colour: cutcraft_doc::Colour { exposure: 0.5, contrast: 1.1, saturation: 0.9, warmth: 0.2 } },
+        Edit::SetColour {
+            id,
+            colour: cutcraft_doc::Colour {
+                exposure: 0.5,
+                contrast: 1.1,
+                saturation: 0.9,
+                warmth: 0.2,
+                highlights: [1.1, 1.0, 0.9],
+                ..Default::default()
+            },
+        },
         Edit::SetSpeed { id, speed: 2.0 },
         Edit::SetBackwards { id, backwards: true },
         Edit::SetAngle { id, angle: 1, sound: Some(0) },

@@ -295,8 +295,13 @@ fn picture_settings_outside_their_range_are_refused() {
     let placement = cutcraft_doc::Placement { scale: 0.0, ..Default::default() };
     assert_eq!(sequence.apply(Edit::SetPlacement { id: a, placement }, &media()), Err(EditError::BadValue));
     assert_eq!(sequence.apply(Edit::SetFades { id: a, fade_in: frames(30), fade_out: frames(30) }, &media()), Err(EditError::BadValue));
-    for colour in [cutcraft_doc::Colour { exposure: f64::NAN, ..Default::default() }, cutcraft_doc::Colour { saturation: -0.5, ..Default::default() }]
-    {
+    for colour in [
+        cutcraft_doc::Colour { exposure: f64::NAN, ..Default::default() },
+        cutcraft_doc::Colour { saturation: -0.5, ..Default::default() },
+        cutcraft_doc::Colour { shadows: [0.0, 2.0, 0.0], ..Default::default() },
+        cutcraft_doc::Colour { midtones: [1.0, 1.0, 0.0], ..Default::default() },
+        cutcraft_doc::Colour { highlights: [f64::NAN, 1.0, 1.0], ..Default::default() },
+    ] {
         assert_eq!(sequence.apply(Edit::SetColour { id: a, colour }, &media()), Err(EditError::BadValue));
     }
     assert_eq!(sequence, before);
@@ -320,7 +325,15 @@ fn documents_keep_how_a_node_is_placed_faded_and_dissolved() {
     let node = &mut event.sequences[0].spine[index];
     node.placement = cutcraft_doc::Placement { x: 0.25, y: -0.125, scale: 0.5, rotation: 30.0 };
     node.crop = cutcraft_doc::Crop { left: 0.125, ..Default::default() };
-    node.colour = cutcraft_doc::Colour { exposure: 0.5, contrast: 1.25, saturation: 0.75, warmth: -0.25 };
+    node.colour = cutcraft_doc::Colour {
+        exposure: 0.5,
+        contrast: 1.25,
+        saturation: 0.75,
+        warmth: -0.25,
+        shadows: [0.0625, 0.0, -0.0625],
+        midtones: [1.0, 1.5, 1.0],
+        highlights: [1.25, 1.0, 0.75],
+    };
     (node.fade_in, node.fade_out, node.dissolve) = (frames(2), frames(4), frames(2));
     node.speed = 2.0;
     node.keyframes = vec![key(0, 0.0, 1.0), key(2, 0.25, 0.5)];

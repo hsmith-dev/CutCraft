@@ -111,10 +111,13 @@ impl Grade {
         // Warmth gives red what it takes from blue.
         let gains = [colour.warmth / 2.0, 0.0, -colour.warmth / 2.0].map(|stops| 2f64.powf(colour.exposure + stops));
         let mut curves = [[0.0; 256]; 3];
-        for (curve, gain) in curves.iter_mut().zip(gains) {
+        for (channel, (curve, gain)) in curves.iter_mut().zip(gains).enumerate() {
             for (value, out) in curve.iter_mut().enumerate() {
                 let lit = stored((light(value as f64 / 255.0) * gain).clamp(0.0, 1.0));
-                *out = (((lit - 0.5) * colour.contrast + 0.5).clamp(0.0, 1.0) * 255.0) as f32;
+                let toned = ((lit - 0.5) * colour.contrast + 0.5).clamp(0.0, 1.0);
+                // Highlights, shadows and midtones as a colour decision list has them: slope, offset, then power.
+                let lifted = (toned * colour.highlights[channel] + colour.shadows[channel]).clamp(0.0, 1.0);
+                *out = (lifted.powf(1.0 / colour.midtones[channel].max(0.01)) * 255.0) as f32;
             }
         }
         Some(Grade { curves, saturation: colour.saturation })

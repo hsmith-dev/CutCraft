@@ -1107,6 +1107,20 @@ impl CutCraft {
             coloured |= ui.add(egui::Slider::new(&mut colour.contrast, 0.0..=2.0).text("Contrast")).changed();
             coloured |= ui.add(egui::Slider::new(&mut colour.saturation, 0.0..=2.0).text("Saturation")).changed();
             coloured |= ui.add(egui::Slider::new(&mut colour.warmth, -1.0..=1.0).text("Warmth")).changed();
+            // Red, green and blue of the dark, the middle and the light parts of the picture.
+            let ranges = [
+                ("Shadows", &mut colour.shadows, -0.5..=0.5, "Adds red, green or blue, which shows most in the dark parts"),
+                ("Midtones", &mut colour.midtones, 0.25..=4.0, "Lightens or darkens the middle tones of red, green or blue"),
+                ("Highlights", &mut colour.highlights, 0.0..=2.0, "Multiplies red, green or blue, which shows most in the light parts"),
+            ];
+            for (name, values, range, hint) in ranges {
+                ui.horizontal(|ui| {
+                    ui.label(name).on_hover_text(hint);
+                    for (value, channel) in values.iter_mut().zip(["R ", "G ", "B "]) {
+                        coloured |= ui.add(egui::DragValue::new(value).range(range.clone()).speed(0.005).prefix(channel)).changed();
+                    }
+                });
+            }
             if coloured {
                 self.edit(Edit::SetColour { id, colour });
             }

@@ -275,6 +275,17 @@ fn colour_settings_change_light_tone_and_colour() {
     assert!(light(&with(Colour { contrast: 2.0, ..under }).rgba) > light(&darker.rgba));
     let flat = light(&with(Colour { contrast: 0.0, ..Colour::default() }).rgba);
     assert!(flat > 0 && flat < light(&darker.rgba));
+
+    // Shadows add to a channel, midtones bend it and highlights multiply it: each moves only the channel it is set for.
+    let [red, green, blue] = channels(&with(Colour { shadows: [0.125, 0.0, 0.0], ..under }));
+    assert!(red > green && green == blue, "more red: {red}, {green}, {blue}");
+    let [red, green, blue] = channels(&with(Colour { midtones: [1.0, 2.0, 1.0], ..under }));
+    assert!(green > red && red == blue, "lighter green: {red}, {green}, {blue}");
+    let [red, green, blue] = channels(&with(Colour { highlights: [1.0, 1.0, 0.5], ..under }));
+    assert!(blue < red && red == green, "less blue: {red}, {green}, {blue}");
+    // Nothing shows where the picture shows nothing: the frame around the letters stays black.
+    let lifted = with(Colour { shadows: [0.5; 3], ..Colour::default() });
+    assert_eq!(&lifted.rgba[..4], &[0, 0, 0, 255]);
 }
 
 #[test]
