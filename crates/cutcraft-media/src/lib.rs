@@ -49,7 +49,7 @@ pub struct Facts {
 fn open_file(path: &Path) -> Result<(FileReader, Mp4File), MediaError> {
     let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or("").to_ascii_lowercase();
     if !["mp4", "m4v", "mov", "m4a", "3gp"].contains(&extension.as_str()) {
-        return Err(MediaError::Unsupported(format!("CutCraft reads MP4 and QuickTime files so far, not .{extension}")));
+        return Err(MediaError::Unsupported(format!("CutCraft reads MP4, QuickTime, WAV, AIFF and MP3 files so far, not .{extension}")));
     }
     let reader = FileReader::open(path).map_err(|error| MediaError::Io(error.to_string()))?;
     let file = isobmff::open(&reader).map_err(|error| MediaError::Decode(error.to_string()))?;
@@ -89,8 +89,33 @@ fn facts_of(file: &Mp4File) -> Facts {
     }
 }
 
+/// The kinds of file that hold sound and no picture.
+const SOUND_FILES: [&str; 4] = ["wav", "aif", "aiff", "mp3"];
+
+/// What a sound file holds. A file that does not say how long it is gets decoded to find out.
+fn probe_sound(path: &Path, extension: &str) -> Result<Facts, MediaError> {
+    let reader = FileReader::open(path).map_err(|error| MediaError::Io(error.to_string()))?;
+    let decoder = craft_audio::Decoder::open(reader, Some(extension), &craft_audio::DecodeOptions::default())
+        .map_err(|error| MediaError::Unsupported(error.to_string()))?;
+    let info = decoder.info();
+    let (rate, channels) = (info.sample_rate, u32::from(info.channels));
+    let frames = if decoder.length_known() { info.frames } else { sound(path)?.channels.first().map_or(0, |channel| channel.len() as u64) };
+    if rate == 0 || channels == 0 || frames == 0 {
+        return Err(MediaError::Unsupported("the file has no sound".into()));
+    }
+    Ok(Facts {
+        duration: Tick::from_rational(i64::try_from(frames).unwrap_or(i64::MAX), 1, i64::from(rate)),
+        picture: None,
+        sound: Some((rate, channels)),
+    })
+}
+
 /// What the file at `path` holds. Reads the file's index, not its media.
 pub fn probe(path: &Path) -> Result<Facts, MediaError> {
+    let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or("").to_ascii_lowercase();
+    if SOUND_FILES.contains(&extension.as_str()) {
+        return probe_sound(path, &extension);
+    }
     let (_, file) = open_file(path)?;
     let facts = facts_of(&file);
     if facts.picture.is_none() && facts.sound.is_none() {

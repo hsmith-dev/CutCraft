@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+use craft::dialogs::{Answer, Dialogs, FileDialog, Wake};
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::FrameInput;
 use craft::ui::shell::AppShell;
@@ -17,6 +18,7 @@ use cutcraft_doc::{
 };
 use cutcraft_render::Renderer;
 use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
 
 /// The height of one lane of the sequence, in points.
 const LANE: f32 = 34.0;
@@ -50,6 +52,37 @@ pub struct CutCraft {
     movie_path: String,
     exporting: Option<Exporting>,
     viewer: Viewer,
+    /// The system's file choosers, and what each answer is for.
+    choosers: Dialogs<Choice>,
+}
+
+/// What a file chooser was opened for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Choice {
+    Media,
+    Library,
+}
+
+/// The file choosers are opened without a window to belong to: the shell does not hand the app its window.
+struct NoWindow;
+
+impl HasWindowHandle for NoWindow {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        Err(HandleError::Unavailable)
+    }
+}
+
+impl HasDisplayHandle for NoWindow {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        Err(HandleError::Unavailable)
+    }
+}
+
+/// The kinds of file CutCraft reads as media.
+const MEDIA_FILES: [&str; 9] = ["mp4", "m4v", "mov", "m4a", "3gp", "wav", "aif", "aiff", "mp3"];
+
+fn read_library(path: &std::path::Path) -> Result<Library, String> {
+    std::fs::read_to_string(path).map_err(|error| error.to_string()).and_then(|text| Library::from_json(&text).map_err(|error| error.to_string()))
 }
 
 /// A drag of a node in the timeline. The edit is made when the pointer lets go, so it is one step to undo.
@@ -108,10 +141,7 @@ impl CutCraft {
         let mut status = String::new();
         let mut library = None;
         if let Some(path) = &path {
-            match std::fs::read_to_string(path)
-                .map_err(|error| error.to_string())
-                .and_then(|text| Library::from_json(&text).map_err(|error| error.to_string()))
-            {
+            match read_library(path) {
                 Ok(read) => library = Some(read),
                 Err(error) => status = format!("{}: {error}", path.display()),
             }
@@ -141,6 +171,62 @@ impl CutCraft {
             movie_path: String::new(),
             exporting: None,
             viewer: Viewer::default(),
+            choosers: Dialogs::new(Wake::none()),
+        }
+    }
+
+    /// Shows the library in the file at `path` in place of this one, unless this one has changes not yet saved.
+    fn open_library(&mut self, path: &std::path::Path) {
+        if self.document.is_dirty() {
+            self.status = format!("{} was not opened: save this library first, or undo its changes.", path.display());
+            return;
+        }
+        match read_library(path) {
+            Ok(library) => {
+                let mut opened = CutCraft::open(None);
+                opened.document = Document::new(library);
+                opened.path = path.display().to_string();
+                opened.status = format!("Opened {}", path.display());
+                opened.choosers = std::mem::replace(&mut self.choosers, Dialogs::new(Wake::none()));
+                *self = opened;
+            }
+            Err(error) => self.status = format!("{}: {error}", path.display()),
+        }
+    }
+
+    /// A file the user chose or dropped on the window: a library is opened, anything else is added as media.
+    fn take_file(&mut self, path: &std::path::Path) {
+        if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("cutcraft")) {
+            self.open_library(path);
+        } else {
+            self.add_media_at(&path.display().to_string());
+        }
+    }
+
+    /// Takes the files dropped on the window and the answers of the file choosers, and shows a chooser that waits.
+    fn files(&mut self, ui: &mut Ui) {
+        let dropped: Vec<PathBuf> = ui.input(|input| input.raw.dropped_files.iter().map(|file| file.path().to_path_buf()).collect());
+        for path in dropped {
+            self.take_file(&path);
+        }
+        self.choosers.show_pending(None::<&NoWindow>);
+        for (choice, answer) in self.choosers.take_answers() {
+            match (choice, answer) {
+                (_, Answer::Paths(paths)) => {
+                    for path in paths {
+                        match choice {
+                            Choice::Library => self.open_library(&path),
+                            Choice::Media => self.add_media_at(&path.display().to_string()),
+                        }
+                    }
+                }
+                (_, Answer::Unavailable(why)) => self.status = format!("No file chooser could be shown ({why}). Type the file's name instead."),
+                _ => {}
+            }
+        }
+        if self.choosers.is_open() || self.choosers.queued() > 0 {
+            // No one wakes the window when a chooser answers, so it looks again soon.
+            ui.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 
@@ -169,8 +255,8 @@ impl CutCraft {
         Some(Node::new(asset.name.clone(), Content::Media { asset: asset.id, source_in: Tick::ZERO }, length))
     }
 
-    fn add_media(&mut self) {
-        let path = self.media_path.trim().to_string();
+    fn add_media_at(&mut self, path: &str) {
+        let path = path.trim().to_string();
         let facts = match cutcraft_media::probe(std::path::Path::new(&path)) {
             Ok(facts) => facts,
             Err(error) => {
@@ -352,8 +438,11 @@ impl CutCraft {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
+            if ui.button("Open…").on_hover_text("Open a library file").clicked() {
+                self.choosers.ask(FileDialog::open().title("Open a library").filter("CutCraft library", &["cutcraft"]), Choice::Library);
+            }
             ui.label("Library file");
-            ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(220.0).hint_text("film.cutcraft"));
+            ui.add(egui::TextEdit::singleline(&mut self.path).desired_width(170.0).hint_text("film.cutcraft"));
             let save = if self.document.is_dirty() { "Save •" } else { "Save" };
             if ui.button(save).clicked() {
                 self.save();
@@ -367,7 +456,7 @@ impl CutCraft {
             }
             ui.separator();
             ui.label("Timeline document");
-            ui.add(egui::TextEdit::singleline(&mut self.exchange).desired_width(220.0).hint_text("cut.fcpxml or cut.otio"));
+            ui.add(egui::TextEdit::singleline(&mut self.exchange).desired_width(170.0).hint_text("cut.fcpxml or cut.otio"));
             if ui.button("Read").clicked() {
                 self.import();
             }
@@ -395,9 +484,14 @@ impl CutCraft {
                 library.events.push(Event::new(name));
             });
         }
-        ui.add(egui::TextEdit::singleline(&mut self.media_path).hint_text("clip.mp4 or clip.mov"));
-        if ui.button("Add media file").on_hover_text("Read the file and add it to the selected event").clicked() {
-            self.add_media();
+        if ui.button("Add media…").on_hover_text("Choose files to add to the selected event. Files dropped on the window are added too.").clicked()
+        {
+            self.choosers.ask(FileDialog::open_many().title("Add media").filter("Media", &MEDIA_FILES), Choice::Media);
+        }
+        ui.add(egui::TextEdit::singleline(&mut self.media_path).hint_text("clip.mp4, clip.mov or sound.wav"));
+        if ui.button("Add media file").on_hover_text("Read the named file and add it to the selected event").clicked() {
+            let path = self.media_path.clone();
+            self.add_media_at(&path);
         }
         let library = self.document.library().clone();
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -932,6 +1026,7 @@ impl CutCraft {
 
     fn body(&mut self, ui: &mut Ui) {
         self.keys(ui);
+        self.files(ui);
         self.advance(ui);
         self.follow_export(ui);
         egui::Panel::top("cutcraft top").show(ui, |ui| self.top_bar(ui));
@@ -974,6 +1069,7 @@ mod tests {
     use egui::epaint::Shape;
 
     use super::*;
+    use crate::made;
 
     fn texts(shape: &Shape, out: &mut Vec<(egui::Pos2, String)>) {
         match shape {
@@ -1019,6 +1115,11 @@ mod tests {
         assert!(!has(&before, "Fade in"));
         app.node = app.sequence().map(|sequence| sequence.spine[0].id);
         let after = written(&mut app, &context);
+        if std::env::var_os("CUTCRAFT_DUMP").is_some() {
+            for (at, text) in &after {
+                println!("AFTER {:>6.0} {:>6.0}  {text:?}", at.x, at.y);
+            }
+        }
         assert!(has(&after, "Fade in") && has(&after, "Crop left"));
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
         let outside: Vec<_> = after.iter().filter(|(at, text)| !text.trim().is_empty() && !screen.contains(*at)).collect();
@@ -1145,5 +1246,37 @@ mod tests {
         assert!(app.node.is_none());
         key(&mut app, &context, egui::Key::Z, egui::Modifiers::COMMAND);
         assert_eq!(spine(&app).len(), 3, "undone");
+    }
+
+    /// Files chosen in the system's chooser are added as media, a chosen library is opened, and unsaved work is kept.
+    #[test]
+    fn chosen_files_become_media_and_a_chosen_library_is_opened() {
+        let mut app = CutCraft::open(None);
+        let context = egui::Context::default();
+        let chosen = vec![made::tone(), made::movie(), PathBuf::from("no-such-file.mp4")];
+        app.choosers.set_override(Some(Box::new(move |_| Answer::Paths(chosen.clone()))));
+        app.choosers.ask(FileDialog::open_many(), Choice::Media);
+        frame(&mut app, &context, Vec::new());
+        frame(&mut app, &context, Vec::new());
+        let assets = app.document.library().events[0].assets.clone();
+        assert_eq!(assets.len(), 2, "{}", app.status);
+        assert!(assets[0].video.is_none() && assets[0].audio.is_some() && assets[0].duration > Tick::ZERO);
+        assert!(assets[1].video.is_some() && assets[1].audio.is_some());
+        assert!(app.status.contains("no-such-file.mp4"), "the file that could not be read is named: {}", app.status);
+
+        let saved = std::env::temp_dir().join(format!("cutcraft-{}-chosen.cutcraft", std::process::id()));
+        let mut other = CutCraft::open(None);
+        other.take_file(&saved);
+        assert!(other.document.library().events[0].assets.is_empty(), "there is no such library yet");
+        // Unsaved changes are not thrown away for another library.
+        app.path = saved.display().to_string();
+        app.take_file(&saved);
+        assert_eq!(app.document.library().events[0].assets.len(), 2);
+        assert!(app.status.contains("was not opened"), "{}", app.status);
+        app.save();
+        other.take_file(&saved);
+        assert_eq!(other.document.library().events[0].assets, assets, "{}", other.status);
+        assert_eq!(other.path, saved.display().to_string());
+        let _ = std::fs::remove_file(saved);
     }
 }

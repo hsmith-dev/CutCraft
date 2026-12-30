@@ -1,6 +1,7 @@
-//! Frames and exported movies. The trials that need a movie file read `CUTCRAFT_TEST_MOVIE`, a short MP4 whose
-//! picture is not black; without it they do nothing.
+//! Frames and exported movies. The trials that need a movie file get it from `made`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod made;
 
 use std::path::PathBuf;
 
@@ -55,8 +56,8 @@ fn a_frame_says_what_it_could_not_show() {
 }
 
 /// An event holding the test movie, and a sequence of its first second with the same media half shown over it.
-fn with_movie() -> Option<(Event, Sequence)> {
-    let path = std::env::var_os("CUTCRAFT_TEST_MOVIE").map(PathBuf::from)?;
+fn with_movie() -> (Event, Sequence) {
+    let path = made::movie();
     let facts = probe(&path).unwrap();
     let (width, height, rate) = facts.picture.unwrap();
     let mut event = Event::new("Event");
@@ -74,12 +75,12 @@ fn with_movie() -> Option<(Event, Sequence)> {
     let media: MediaLengths = [(AssetId(1), facts.duration)].into_iter().collect();
     let second = Tick::from_seconds_f64(1.0);
     cut.apply(Edit::Append { node: Node::new("Under", Content::Media { asset: AssetId(1), source_in: Tick::ZERO }, second) }, &media).unwrap();
-    Some((event, cut))
+    (event, cut)
 }
 
 #[test]
 fn opacity_and_enabling_change_the_frame() {
-    let Some((event, mut cut)) = with_movie() else { return };
+    let (event, mut cut) = with_movie();
     let id = cut.spine[0].id;
     let at = Tick::from_seconds_f64(0.5);
     let mut renderer = Renderer::new();
@@ -98,7 +99,7 @@ fn opacity_and_enabling_change_the_frame() {
 
 #[test]
 fn an_exported_movie_reads_back_as_the_sequence() {
-    let Some((event, cut)) = with_movie() else { return };
+    let (event, cut) = with_movie();
     let path = out("cut.mp4");
     let mut calls = 0;
     let done = export(&event, &cut, &path, |frame, of| {
@@ -131,9 +132,9 @@ fn loudness(samples: &[f32]) -> f64 {
 
 #[test]
 fn sound_follows_gain_and_enabling_and_goes_into_the_movie() {
-    let Some((mut event, mut cut)) = with_movie() else { return };
+    let (mut event, mut cut) = with_movie();
     let path = PathBuf::from(event.assets[0].path.clone().unwrap());
-    let Some((sample_rate, channels)) = probe(&path).unwrap().sound else { return };
+    let (sample_rate, channels) = probe(&path).unwrap().sound.unwrap();
     event.assets[0].audio = Some(AudioInfo { sample_rate, channels });
     let id = cut.spine[0].id;
     let mut renderer = Renderer::new();

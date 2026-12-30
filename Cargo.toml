@@ -33,9 +33,10 @@ craft-media-source = { git = "https://github.com/storytold/craft-libs", rev = "f
 craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b", features = ["decode-native", "aac-encode"] }
 craft-frame = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }
 clap = { version = "4", features = ["derive"] }
-craft = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b", features = ["ui-app"] }
+craft = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b", features = ["ui-app", "dialogs"] }
 egui = { version = "0.37", default-features = false }
 cpal = "0.18"
+raw-window-handle = "0.6"
 epaint_default_fonts = "0.37"
 skrifa = "0.47"
 

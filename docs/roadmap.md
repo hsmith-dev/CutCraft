@@ -7,7 +7,8 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Library | Libraries of events holding media and sequences, saved as one `.cutcraft` file written in one step | Built |
 | Library | Media described by hand (`cutcraft-cli add-media --seconds`) | Built |
 | Library | MP4 and QuickTime files read for their length, picture size, frame rate and sound layout | Built |
-| Library | Other containers (Matroska, MXF, AVI, transport streams), stills and sound files | Not started (`craft-media`, `craft-audio`) |
+| Library | Sound files (WAV, AIFF, MP3) as media | Done |
+| Library | Other containers (Matroska, MXF, AVI, transport streams) and stills | Not started (`craft-media`) |
 | Library | Keywords, favourite and rejected ratings, filtered collections | Model only: stored, no interface |
 | Sequence | Trackless spine that ripples; gaps as nodes; nodes attached in lanes above and below | Built |
 | Sequence | Append, insert, overwrite, attach | Built |
@@ -38,7 +39,8 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Output | Other codecs and containers, quality settings, stills, sound-only files | Not started |
 | Interface | Shelf, node settings, sequence view, status line | Built, plain |
 | Interface | Keyboard commands | Built, fixed keys: Space plays, arrows step a frame (Shift: ten) or jump between cuts, Home and End, Delete removes (Shift: leaves a gap), ⌘B cuts, ⌘Z and ⇧⌘Z undo and redo, ⌘S saves. Not yet through the Craft command registry, so they cannot be changed |
-| Interface | File dialogs, menus, docking | Not started: file names are typed |
+| Interface | Choosing media and a library in the system's file chooser, and dropping files on the window | Done for opening; the files to save to are still typed |
+| Interface | Menus, docking | Not started |
 | Interface | Translation, screen-reader names for the sequence view | Not started |
 | Automation | Every edit as JSON from the command line | Built |
 | Automation | MCP entry point confined to read and write roots | Not started |

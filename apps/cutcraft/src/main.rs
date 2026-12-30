@@ -1,6 +1,12 @@
 //! CutCraft's window.
+// A release build on Windows opens no console window beside its own.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+/// The media the trials make for themselves.
+#[cfg(test)]
+#[path = "../../../crates/cutcraft-render/tests/it/made.rs"]
+mod made;
 mod sound;
 
 use craft::behavior::placement::Defaults;

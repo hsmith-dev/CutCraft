@@ -1,15 +1,11 @@
-//! Reading a movie file. The file is one the caller makes: set `CUTCRAFT_TEST_MOVIE` to a short
-//! MP4 or QuickTime file whose picture changes over time. Without it, the trials that need a file do nothing.
+//! Reading media files. The movie is the one the render crate's trials make (`made`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::PathBuf;
+#[path = "../../../cutcraft-render/tests/it/made.rs"]
+mod made;
 
 use craft_time::Tick;
 use cutcraft_media::{MediaError, Movie, probe};
-
-fn movie() -> Option<PathBuf> {
-    std::env::var_os("CUTCRAFT_TEST_MOVIE").map(PathBuf::from)
-}
 
 #[test]
 fn a_file_that_is_not_media_is_refused() {
@@ -23,7 +19,7 @@ fn a_file_that_is_not_media_is_refused() {
 
 #[test]
 fn a_movie_gives_the_same_picture_whichever_way_it_is_reached() {
-    let Some(path) = movie() else { return };
+    let path = made::movie();
     let facts = probe(&path).unwrap();
     let (width, height, rate) = facts.picture.unwrap();
     assert!(facts.duration > Tick::ZERO);
@@ -37,4 +33,19 @@ fn a_movie_gives_the_same_picture_whichever_way_it_is_reached() {
     for frame in (0..frames).rev().step_by(7) {
         assert!(*jumping.picture_at(rate.tick_of(frame)).unwrap() == played[frame as usize], "frame {frame}");
     }
+}
+
+#[test]
+fn a_sound_file_says_how_long_it_is_and_reads_back() {
+    let path = made::tone();
+    let facts = probe(&path).unwrap();
+    assert_eq!((facts.picture, facts.sound), (None, Some((48_000, 2))));
+    assert_eq!(facts.duration, Tick::from_seconds_f64(2.0));
+    let sound = cutcraft_media::sound(&path).unwrap();
+    assert_eq!(sound.channels.len(), 2);
+    assert_eq!(sound.channels[0].len(), 96_000);
+    assert!(sound.channels[0].iter().any(|sample| sample.abs() > 0.1), "the tone is heard");
+    // The movie made from it has both picture and sound.
+    let movie = probe(&made::movie()).unwrap();
+    assert!(movie.picture.is_some() && movie.sound.is_some());
 }

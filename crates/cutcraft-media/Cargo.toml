@@ -18,6 +18,10 @@ craft-media-source = { workspace = true }
 craft-time = { workspace = true }
 craft-video = { workspace = true }
 
+[dev-dependencies]
+cutcraft-doc = { workspace = true }
+cutcraft-render = { workspace = true }
+
 [[test]]
 name = "it"
 path = "tests/it/main.rs"

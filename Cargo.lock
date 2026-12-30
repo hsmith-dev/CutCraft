@@ -1092,6 +1092,7 @@ dependencies = [
  "craft-host",
  "craft-i18n",
  "craft-imaging",
+ "craft-keymap",
  "craft-pages",
  "craft-plugin-ui",
  "craft-print",
@@ -2465,6 +2466,7 @@ dependencies = [
  "cutcraft-media",
  "cutcraft-render",
  "egui",
+ "raw-window-handle",
 ]
 
 [[package]]
@@ -2500,6 +2502,8 @@ dependencies = [
  "craft-media-source",
  "craft-time",
  "craft-video",
+ "cutcraft-doc",
+ "cutcraft-render",
 ]
 
 [[package]]
