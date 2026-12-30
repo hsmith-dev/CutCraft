@@ -398,6 +398,8 @@ pub enum ExportError {
     Encode(String),
     /// The caller stopped it. The file was removed.
     Stopped,
+    /// A file of sound alone was asked for, and nothing in the sequence has sound.
+    NoSound,
 }
 
 impl std::fmt::Display for ExportError {
@@ -407,6 +409,7 @@ impl std::fmt::Display for ExportError {
             ExportError::Io(why) => write!(f, "cannot write the file: {why}"),
             ExportError::Encode(why) => write!(f, "cannot encode the picture: {why}"),
             ExportError::Stopped => write!(f, "stopped"),
+            ExportError::NoSound => write!(f, "nothing in the sequence has sound"),
         }
     }
 }
@@ -423,6 +426,118 @@ pub struct Exported {
     pub sound: bool,
     /// What should be in the movie and is not, each with the number of frames it is missing from.
     pub notes: Vec<(String, u64)>,
+}
+
+impl Exported {
+    /// What was written, in a few words.
+    pub fn said(&self) -> String {
+        match (self.width, self.sound) {
+            (0, _) => format!("the sound of {} frames", self.frames),
+            (_, true) => format!("{} frames, {}x{}, with sound", self.frames, self.width, self.height),
+            (_, false) => format!("{} frames, {}x{}, no sound", self.frames, self.width, self.height),
+        }
+    }
+}
+
+/// What kind of file [`export_as`] writes to a path, by its extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Written {
+    /// An MP4 file: picture and sound.
+    Movie,
+    /// A WAV file: the sound alone.
+    Sound,
+}
+
+/// What [`export_as`] writes to `path`: `None` when its extension is not one it writes.
+pub fn written_as(path: &Path) -> Option<Written> {
+    let extension = path.extension()?.to_str()?;
+    [("mp4", Written::Movie), ("wav", Written::Sound)].into_iter().find(|(name, _)| extension.eq_ignore_ascii_case(name)).map(|(_, written)| written)
+}
+
+/// The extensions [`export_as`] writes, for telling someone who gave another.
+pub const WRITTEN: &str = "the extension must be .mp4, or .wav for the sound alone";
+
+fn has_sound(event: &Event, sequence: &Sequence) -> bool {
+    sequence.placed().iter().any(|placed| match &placed.node.content {
+        Content::Media { asset, .. } => placed.node.enabled && event.asset(*asset).is_some_and(|asset| asset.audio.is_some()),
+        _ => false,
+    })
+}
+
+/// Writes the sound of `frames` frames of `sequence` from frame `first` to `path` as a WAV file: two channels of
+/// 24-bit samples at the sequence's rate.
+fn export_sound(
+    event: &Event,
+    sequence: &Sequence,
+    path: &Path,
+    (first, frames): (u64, u64),
+    mut progress: impl FnMut(u64, u64) -> bool,
+) -> Result<Exported, ExportError> {
+    use std::io::Write;
+    if !has_sound(event, sequence) {
+        return Err(ExportError::NoSound);
+    }
+    let rate = sequence.format.rate;
+    let sample_rate = sequence.format.sample_rate.max(1);
+    let samples_to = |frame: u64| (u128::from(frame) * u128::from(sample_rate) * rate.den.max(1) as u128 / rate.num.max(1) as u128) as u64;
+    let (from, until) = (samples_to(first), samples_to(first + frames));
+    // A WAV file says how long it is in 32 bits.
+    let Some(bytes) = (until - from).checked_mul(6).and_then(|bytes| u32::try_from(bytes).ok()).filter(|bytes| *bytes <= u32::MAX - 36) else {
+        return Err(ExportError::Encode("the sequence is too long for a WAV file".into()));
+    };
+    let io = |error: std::io::Error| ExportError::Io(error.to_string());
+    let file = std::fs::File::create(path).map_err(io)?;
+    let result = (|| {
+        let mut file = BufWriter::new(file);
+        let mut head = Vec::with_capacity(44);
+        head.extend_from_slice(b"RIFF");
+        head.extend_from_slice(&(36 + bytes).to_le_bytes());
+        head.extend_from_slice(b"WAVEfmt ");
+        head.extend_from_slice(&16u32.to_le_bytes());
+        // Whole-number samples, two channels.
+        head.extend_from_slice(&1u16.to_le_bytes());
+        head.extend_from_slice(&2u16.to_le_bytes());
+        head.extend_from_slice(&sample_rate.to_le_bytes());
+        head.extend_from_slice(&sample_rate.saturating_mul(6).to_le_bytes());
+        head.extend_from_slice(&6u16.to_le_bytes());
+        head.extend_from_slice(&24u16.to_le_bytes());
+        head.extend_from_slice(b"data");
+        head.extend_from_slice(&bytes.to_le_bytes());
+        file.write_all(&head).map_err(io)?;
+        let mut renderer = Renderer::new();
+        let mut exported = Exported { frames, width: 0, height: 0, sound: true, notes: Vec::new() };
+        let (mut mixed, mut both, mut coded) = (from, Vec::new(), Vec::new());
+        for index in 0..frames {
+            let until = samples_to(first + index + 1);
+            let mix = renderer.mix(event, sequence, mixed, (until - mixed) as usize);
+            for text in &mix.notes {
+                match exported.notes.iter_mut().find(|(have, _)| have == text) {
+                    Some((_, count)) => *count += 1,
+                    None => exported.notes.push((text.clone(), 1)),
+                }
+            }
+            both.clear();
+            both.extend(mix.left.iter().zip(&mix.right).flat_map(|(left, right)| [*left, *right]));
+            coded.clear();
+            craft_audio::pcm_export::encode(
+                craft_audio::pcm_export::PcmContainer::Wav,
+                &both,
+                craft_audio::pcm_export::SampleFormat::Int24,
+                &mut coded,
+            );
+            file.write_all(&coded).map_err(io)?;
+            mixed = until;
+            if !progress(index + 1, frames) {
+                return Err(ExportError::Stopped);
+            }
+        }
+        file.into_inner().map_err(|error| ExportError::Io(error.to_string()))?.sync_all().map_err(io)?;
+        Ok(exported)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    result
 }
 
 /// The three planes of a frame as BT.709 video-range Y'CbCr, the colour sampled once for every two by two pixels.
@@ -488,6 +603,7 @@ pub fn export(event: &Event, sequence: &Sequence, path: &Path, progress: impl Fn
 }
 
 /// Writes `sequence` to `path` as an MP4 file: the picture as H.264 and, when anything in it has sound, the sound as AAC.
+/// A path ending in `.wav` gets the sound alone ([`written_as`]).
 /// `progress` is told the frames done and the frames in all after each frame; returning `false` stops the export.
 pub fn export_as(
     event: &Event,
@@ -503,6 +619,9 @@ pub fn export_as(
     let frames = delivery.until.map_or(end, frame_of).saturating_sub(first);
     if frames == 0 {
         return Err(ExportError::Empty);
+    }
+    if written_as(path) == Some(Written::Sound) {
+        return export_sound(event, sequence, path, (first, frames), progress);
     }
     let (Ok(fps_num), Ok(fps_den)) = (u32::try_from(rate.num), u32::try_from(rate.den)) else {
         return Err(ExportError::Encode("the frame rate is out of range".into()));
@@ -534,10 +653,7 @@ pub fn export_as(
         let mut renderer = Renderer::new();
         let mut exported = Exported { frames, width, height, sound: false, notes: Vec::new() };
         let sample_rate = sequence.format.sample_rate;
-        let has_sound = sequence.placed().iter().any(|placed| match &placed.node.content {
-            Content::Media { asset, .. } => placed.node.enabled && event.asset(*asset).is_some_and(|asset| asset.audio.is_some()),
-            _ => false,
-        });
+        let has_sound = has_sound(event, sequence);
         let audio = |error: craft_audio::AudioError| ExportError::Encode(error.to_string());
         let mut sound = None;
         if has_sound {

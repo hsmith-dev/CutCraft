@@ -520,8 +520,8 @@ impl CutCraft {
     /// Starts writing the sequence to the movie file named in the top bar, on another thread.
     fn export_movie(&mut self) {
         let path = self.movie_path.trim().to_string();
-        if !path.to_ascii_lowercase().ends_with(".mp4") {
-            self.status = "Type a movie file name that ends in .mp4.".into();
+        if cutcraft_render::written_as(std::path::Path::new(&path)).is_none() {
+            self.status = "Type a file name that ends in .mp4 for a movie, or in .wav for the sound alone.".into();
             return;
         }
         let library = self.document.library();
@@ -559,8 +559,7 @@ impl CutCraft {
             Some(Ok(done)) => {
                 let notes: Vec<String> = done.notes.iter().map(|(note, frames)| format!("{note} ({frames} frames)")).collect();
                 let notes = if notes.is_empty() { String::new() } else { format!(" — {}", notes.join("; ")) };
-                self.status =
-                    format!("Wrote {}: {} frames, {}{notes}", exporting.path, done.frames, if done.sound { "with sound" } else { "no sound" });
+                self.status = format!("Wrote {}: {}{notes}", exporting.path, done.said());
                 self.exporting = None;
             }
             Some(Err(error)) => {
@@ -672,7 +671,7 @@ impl CutCraft {
             }
             ui.separator();
             ui.label("Movie");
-            ui.add(egui::TextEdit::singleline(&mut self.movie_path).desired_width(120.0).hint_text("cut.mp4"));
+            ui.add(egui::TextEdit::singleline(&mut self.movie_path).desired_width(120.0).hint_text("cut.mp4 or cut.wav"));
             egui::ComboBox::from_id_salt("cutcraft movie kind").width(70.0).selected_text(MOVIES[self.movie_kind.min(MOVIES.len() - 1)].0).show_ui(
                 ui,
                 |ui| {

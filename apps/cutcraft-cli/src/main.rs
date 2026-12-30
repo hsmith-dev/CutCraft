@@ -95,7 +95,8 @@ enum Command {
         #[arg(long)]
         name: Option<String>,
     },
-    /// Write a sequence as a movie in an MP4 file: H.264 picture and, when it has any, AAC sound.
+    /// Write a sequence as a movie in an MP4 file: H.264 picture and, when it has any, AAC sound. A file name ending
+    /// in .wav gets the sound alone.
     Render {
         library: PathBuf,
         movie: PathBuf,
@@ -421,8 +422,8 @@ fn run(cli: Cli) -> Result<(), String> {
                 from: cutcraft_doc::Tick::from_seconds_f64(starts),
                 until: until.map(cutcraft_doc::Tick::from_seconds_f64),
             };
-            if movie.extension().and_then(|extension| extension.to_str()).is_none_or(|extension| !extension.eq_ignore_ascii_case("mp4")) {
-                return Err(format!("{}: the extension must be .mp4", movie.display()));
+            if cutcraft_render::written_as(&movie).is_none() {
+                return Err(format!("{}: {}", movie.display(), cutcraft_render::WRITTEN));
             }
             let loaded = read(&library)?;
             let Some(from) = loaded.events.get(event) else { return Err(format!("the library has no event {event}")) };
@@ -440,7 +441,7 @@ fn run(cli: Cli) -> Result<(), String> {
             for (note, frames) in &done.notes {
                 eprintln!("note: {note} ({frames} frames)");
             }
-            println!("{} frames, {}x{}, {}", done.frames, done.width, done.height, if done.sound { "with sound" } else { "no sound" });
+            println!("{}", done.said());
             Ok(())
         }
         Command::Export { library, document, event, sequence } => {

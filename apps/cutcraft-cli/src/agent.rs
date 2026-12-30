@@ -166,8 +166,8 @@ impl Agent {
                 let (event, sequence) = sequence_of(&library, args)?;
                 self.media_allowed(event)?;
                 let movie = self.path(args, "movie", Access::Write)?;
-                if movie.extension().and_then(|extension| extension.to_str()).is_none_or(|extension| !extension.eq_ignore_ascii_case("mp4")) {
-                    return Err(format!("{}: the extension must be .mp4", movie.display()));
+                if cutcraft_render::written_as(&movie).is_none() {
+                    return Err(format!("{}: {}", movie.display(), cutcraft_render::WRITTEN));
                 }
                 let delivery = cutcraft_render::Delivery {
                     wide: args["wide"].as_u64().map(|wide| wide.clamp(16, 16_384) as u32),
@@ -177,8 +177,7 @@ impl Agent {
                 };
                 let done = cutcraft_render::export_as(event, sequence, &movie, delivery, |_, _| true)
                     .map_err(|error| format!("{}: {error}", movie.display()))?;
-                let sound = if done.sound { "with sound" } else { "no sound" };
-                let mut said = format!("Wrote {}: {} frames, {}x{}, {sound}", movie.display(), done.frames, done.width, done.height);
+                let mut said = format!("Wrote {}: {}", movie.display(), done.said());
                 for (note, frames) in &done.notes {
                     said.push_str(&format!("\nnot in the movie: {note} ({frames} frames)"));
                 }
@@ -354,11 +353,11 @@ impl Tools for Agent {
             tool(
                 "write_movie",
                 "Write movie",
-                "Write a sequence as an MP4 file, H.264 picture and AAC sound. Takes as long as the sequence is long, or longer.",
+                "Write a sequence as an MP4 file, H.264 picture and AAC sound, or its sound alone as a WAV file. Takes as long as the sequence is long, or longer.",
                 object(
                     json!({
                         "library": library(),
-                        "movie": string("The movie file to write, ending in .mp4"),
+                        "movie": string("The file to write: ending in .mp4 for a movie, in .wav for the sound alone"),
                         "event": place("event"),
                         "sequence": place("sequence"),
                         "wide": whole("The movie's width in pixels when narrower than the sequence"),

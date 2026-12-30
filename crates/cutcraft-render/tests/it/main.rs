@@ -530,3 +530,30 @@ fn a_node_playing_backwards_shows_and_sounds_its_end_first() {
     let (first, last) = halves_heard(&mut renderer, &outer);
     assert!(first == 0.0 && last > 0.0, "backwards: {first}, {last}");
 }
+
+#[test]
+fn the_sound_alone_is_written_as_long_as_the_part_asked_for() {
+    let (mut event, cut) = with_movie();
+    let wav = out("alone.wav");
+    // Nothing with sound: no file, and the reason.
+    assert_eq!(export(&event, &cut, &wav, |_, _| true), Err(ExportError::NoSound));
+    assert!(!wav.exists());
+    let path = PathBuf::from(event.assets[0].path.clone().unwrap());
+    event.assets[0].audio = probe(&path).unwrap().sound.map(|(sample_rate, channels)| AudioInfo { sample_rate, channels });
+    let done = export(&event, &cut, &wav, |_, _| true).unwrap();
+    assert!(done.sound && done.notes.is_empty(), "{:?}", done.notes);
+    assert_eq!(probe(&wav).unwrap().sound, Some((cut.format.sample_rate, 2)));
+    let whole = cutcraft_media::sound(&wav).unwrap();
+    assert_eq!(whole.channels[0].len() as u64, u64::from(cut.format.sample_rate), "a second of sequence is a second of sound");
+    // What is in the file is what the sequence sounds like.
+    let mix = Renderer::new().mix(&event, &cut, 0, whole.channels[0].len());
+    assert!(loudness(&mix.left) > 0.0);
+    let apart: Vec<f32> = whole.channels[0].iter().zip(&mix.left).map(|(wrote, mixed)| wrote - mixed).collect();
+    assert!(loudness(&apart) < loudness(&mix.left) / 10_000.0);
+    let delivery = cutcraft_render::Delivery { from: Tick::from_seconds_f64(0.5), ..Default::default() };
+    cutcraft_render::export_as(&event, &cut, &wav, delivery, |_, _| true).unwrap();
+    assert_eq!(cutcraft_media::sound(&wav).unwrap().channels[0].len() * 2, whole.channels[0].len());
+    // Stopped, it leaves no file.
+    assert_eq!(export(&event, &cut, &wav, |_, _| false), Err(ExportError::Stopped));
+    assert!(!wav.exists());
+}
