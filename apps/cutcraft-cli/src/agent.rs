@@ -154,10 +154,7 @@ impl Agent {
                 self.media_allowed(event)?;
                 let seconds = seconds(args, "seconds")?.unwrap_or(0.0);
                 let wide = args["wide"].as_u64().unwrap_or(640).clamp(16, WIDEST) as u32;
-                let frame = cutcraft_render::Renderer::new().frame_within(event, sequence, Tick::from_seconds_f64(seconds), wide);
-                let mut png = Vec::new();
-                craft_png::write_8bit(&mut png, frame.width, frame.height, craft_png::Layout::Rgba, &frame.rgba)
-                    .map_err(|error| error.to_string())?;
+                let (png, frame) = super::frame_png(event, sequence, seconds, wide)?;
                 let mut said = format!("\"{}\" at {seconds:.2} s, {}x{}", sequence.name, frame.width, frame.height);
                 for note in &frame.notes {
                     said.push_str(&format!("\nnot shown: {note}"));

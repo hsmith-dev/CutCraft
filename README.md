@@ -44,6 +44,7 @@ cutcraft-cli edits                       # an example of every edit, as JSON
 cutcraft-cli edit film.cutcraft '{"edit":"cut","at":254016000000,"all":true}'
 cutcraft-cli export film.cutcraft cut.fcpxml
 cutcraft-cli render film.cutcraft cut.mp4
+cutcraft-cli frame film.cutcraft still.png --seconds 1.5
 cutcraft-cli import film.cutcraft other.otio
 cutcraft-cli info film.cutcraft
 ```

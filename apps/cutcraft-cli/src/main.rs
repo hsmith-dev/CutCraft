@@ -116,6 +116,21 @@ enum Command {
         #[arg(long)]
         until: Option<f64>,
     },
+    /// Write the picture a sequence shows at one time as a PNG file.
+    Frame {
+        library: PathBuf,
+        picture: PathBuf,
+        /// The time in the sequence, in seconds.
+        #[arg(long, default_value_t = 0.0)]
+        seconds: f64,
+        #[arg(long, default_value_t = 0)]
+        event: usize,
+        #[arg(long, default_value_t = 0)]
+        sequence: usize,
+        /// The picture's width in pixels, when narrower than the sequence. The height keeps the shape.
+        #[arg(long)]
+        wide: Option<u32>,
+    },
     /// Serve the Model Context Protocol on standard input and output, for an agent to work with libraries. Files are
     /// read only inside the read roots and written only inside the write roots; it does not start without both.
     Mcp {
@@ -256,6 +271,14 @@ fn facts(path: &Path) -> Result<(cutcraft_doc::Tick, Option<VideoInfo>, Option<A
     Ok((facts.duration, video, audio))
 }
 
+/// The frame `sequence` shows at `seconds`, no wider than `wide`, and that frame as a PNG file's bytes.
+fn frame_png(event: &Event, sequence: &Sequence, seconds: f64, wide: u32) -> Result<(Vec<u8>, cutcraft_render::Frame), String> {
+    let frame = cutcraft_render::Renderer::new().frame_within(event, sequence, cutcraft_doc::Tick::from_seconds_f64(seconds), wide);
+    let mut png = Vec::new();
+    craft_png::write_8bit(&mut png, frame.width, frame.height, craft_png::Layout::Rgba, &frame.rgba).map_err(|error| error.to_string())?;
+    Ok((png, frame))
+}
+
 fn quality_of(name: &str) -> Result<cutcraft_render::Quality, String> {
     match name {
         "small" => Ok(cutcraft_render::Quality::Small),
@@ -268,6 +291,24 @@ fn quality_of(name: &str) -> Result<cutcraft_render::Quality, String> {
 fn run(cli: Cli) -> Result<(), String> {
     match cli.command {
         Command::Mcp { read, write } => agent::serve(&read, &write),
+        Command::Frame { library, picture, seconds, event, sequence, wide } => {
+            if picture.extension().and_then(|extension| extension.to_str()).is_none_or(|extension| !extension.eq_ignore_ascii_case("png")) {
+                return Err(format!("{}: the extension must be .png", picture.display()));
+            }
+            if !seconds.is_finite() || seconds < 0.0 {
+                return Err("the time must be a number of seconds, 0 or more".into());
+            }
+            let loaded = read(&library)?;
+            let Some(from) = loaded.events.get(event) else { return Err(format!("the library has no event {event}")) };
+            let Some(sequence) = from.sequences.get(sequence) else { return Err(format!("event {event} has no sequence {sequence}")) };
+            let (png, frame) = frame_png(from, sequence, seconds, wide.unwrap_or(u32::MAX))?;
+            craft_atomic::atomic_write(&picture, &png).map_err(|error| format!("{}: {error}", picture.display()))?;
+            for note in &frame.notes {
+                eprintln!("note: {note}");
+            }
+            println!("{}x{}", frame.width, frame.height);
+            Ok(())
+        }
         Command::New { library, name } => {
             let text = Library::new(name).to_json().map_err(|error| error.to_string())?;
             craft_atomic::write_new(&library, text.as_bytes()).map_err(|error| format!("{}: {error}", library.display()))

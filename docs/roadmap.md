@@ -48,7 +48,8 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Exchange | FCPXML 1.9–1.11 and OpenTimelineIO, read and written, with a note for everything not carried | Built |
 | Exchange | Edit decision lists, AAF | Not started (`craft-timeline`, `craft-aaf`) |
 | Output | A sequence written as an MP4 file, H.264 picture and AAC sound, from the window (in the background) and the command line | Built, at three qualities and at the sequence's size or narrower. The command line can write a part of the sequence; the window writes all of it. One container and one pair of codecs |
-| Output | Other codecs and containers, quality settings, stills, sound-only files | Not started |
+| Output | One frame of a sequence as a PNG file | Done from the command line and for an agent; the window has no button for it |
+| Output | Other codecs and containers, sound-only files | Not started |
 | Interface | Shelf, node settings, sequence view, status line | Built, plain |
 | Interface | Keyboard commands | Built, fixed keys: Space plays, arrows step a frame (Shift: ten) or jump between cuts, Home and End, Delete removes (Shift: leaves a gap), ⌘B cuts, ⌘Z and ⇧⌘Z undo and redo, ⌘S saves. Not yet through the Craft command registry, so they cannot be changed |
 | Interface | Choosing media and a library in the system's file chooser, and dropping files on the window | Done for opening; the files to save to are still typed |
