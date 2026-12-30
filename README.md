@@ -2,7 +2,9 @@
 
 A video editor with a trackless, rippling sequence, written from scratch in Rust on the [Craft libraries](https://github.com/storytold/craft-libs).
 
-CutCraft is early. Today it has the editing engine, a command line, a plain window, timeline interchange, the picture of MP4 and QuickTime files in the preview, and export of a sequence as an MP4 movie with H.264 picture and AAC sound. The window plays the sequence's sound as it plays. [docs/roadmap.md](docs/roadmap.md) says exactly what is built.
+CutCraft is early. Today it has the editing engine, a command line, a plain window, timeline interchange, the picture and sound of MP4 and QuickTime files and of WAV, AIFF and MP3 sound files, titles, placement, crop, colour, speed, fades and dissolves, and export of a sequence as an MP4 movie with H.264 picture and AAC sound. The window plays the sequence's sound as it plays. [docs/roadmap.md](docs/roadmap.md) says exactly what is built.
+
+It is one Rust code base for macOS, Windows and Linux, with no code for one system only: the codecs, the drawing and the window are the same everywhere.
 
 ## The idea
 
@@ -10,7 +12,7 @@ A sequence has no tracks. Its **spine** is a row of nodes that touch end to end,
 
 ## Build and run
 
-Rust 1.95 or later.
+Rust 1.95 or later, on macOS, Windows or Linux.
 
 ```
 cargo run -p cutcraft                    # the window, on an untitled library
@@ -18,6 +20,18 @@ cargo run -p cutcraft -- film.cutcraft   # the window, on a library file
 cargo run -p cutcraft-cli -- --help      # the command line
 cargo test --workspace
 ```
+
+- **macOS** and **Windows** need nothing more than Rust (on Windows, the MSVC toolchain that `rustup` sets up).
+- **Linux** needs the headers the window and sound are built against. On Debian or Ubuntu:
+
+  ```
+  sudo apt install pkg-config libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev \
+    libxcursor-dev libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev
+  ```
+
+Each run of the [CI workflow](.github/workflows/ci.yml) checks, tests and builds on all three systems, and keeps the built `cutcraft` and `cutcraft-cli` of each as a download on the run's page.
+
+In the window, **Add media…** and **Open…** show the system's file chooser, and files dropped on the window are added too. The files to save and export to are typed for now.
 
 ## Command line
 
@@ -34,7 +48,7 @@ cutcraft-cli import film.cutcraft other.otio
 cutcraft-cli info film.cutcraft
 ```
 
-`add-media` reads an MP4 or QuickTime file for its length, picture and sound; with `--seconds` it records what you tell it instead. An import or export prints a note for everything the document could not carry.
+`add-media` reads an MP4, QuickTime, WAV, AIFF or MP3 file for its length, picture and sound; with `--seconds` it records what you tell it instead. An import or export prints a note for everything the document could not carry.
 
 ## Layout
 

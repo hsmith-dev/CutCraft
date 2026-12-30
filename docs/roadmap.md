@@ -20,7 +20,7 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Sequence | Nested sequences, alternate takes in one node, grouped camera angles | Not started |
 | Sequence | Secondary rows of attached nodes that ripple among themselves | Not started |
 | Playback | The frame at the playhead, from H.264, HEVC and ProRes in MP4 and QuickTime files | Built: rendered on the interface thread at the preview's size |
-| Playback | Play and pause | Built for picture, at the speed decoding allows; no frame cache or background decoding yet (`craft-timeline`'s clock and frame server) |
+| Playback | Play and pause | Built. Frames are made off the window's thread, and a frame that comes too late is skipped; no frame cache yet (`craft-timeline`'s clock and frame server) |
 | Playback | Sound in the window | Built: the mix plays through the default output while the sequence plays, and the playhead follows what has been heard. A file's sound is read whole before its first note, so a long file starts late. Tested against a real output only with silence; nobody has listened to it yet |
 | Playback | Pictures layered from the spine up by opacity, each scaled to fit the sequence's frame | Built (`cutcraft-render`) |
 | Picture | Opacity | Built |

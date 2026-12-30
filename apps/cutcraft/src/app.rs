@@ -5,6 +5,7 @@
 //! nothing the command line cannot.
 
 use std::path::PathBuf;
+use std::sync::mpsc;
 
 use craft::dialogs::{Answer, Dialogs, FileDialog, Wake};
 use craft::ui::runtime::env::{RootEnv, WindowKey};
@@ -108,12 +109,79 @@ enum Grip {
 /// How near an edge, in points, the pointer takes hold of the edge and not the node.
 const EDGE: f32 = 5.0;
 
-/// What the preview shows.
+/// A frame of a sequence: the sequence as it was, the time, and how wide the frame may be.
+#[derive(Clone, PartialEq)]
+struct Wanted {
+    sequence: Sequence,
+    time: Tick,
+    wide: u32,
+}
+
+impl Wanted {
+    fn is(&self, sequence: &Sequence, time: Tick, wide: u32) -> bool {
+        self.time == time && self.wide == wide && self.sequence == *sequence
+    }
+}
+
+/// A frame to make: of a sequence in an event, and the window to wake when it is made.
+type Ask = (Event, Wanted, egui::Context);
+/// A frame that was made.
+type Made = (Wanted, cutcraft_render::Frame);
+
+/// What the preview shows. Its frames are made on a thread of their own, so the window answers while a slow frame
+/// is on its way; the thread ends when the viewer is dropped.
 #[derive(Default)]
 struct Viewer {
-    renderer: Renderer,
-    /// The frame on screen, with what it is a frame of: the sequence as it was, the time and the width asked for.
-    shown: Option<(Sequence, Tick, u32, egui::TextureHandle, Vec<String>)>,
+    /// Where frames are asked for and come back, once the first has been asked for.
+    maker: Option<(mpsc::Sender<Ask>, mpsc::Receiver<Made>)>,
+    /// The frame asked for last, until it comes.
+    coming: Option<Wanted>,
+    /// The frame on screen, with what it is a frame of.
+    shown: Option<(Wanted, egui::TextureHandle, Vec<String>)>,
+}
+
+impl Viewer {
+    /// Asks for the frame of `sequence` at `time`, unless it is the one asked for last. Frames asked for before it
+    /// that have not been started are not made.
+    fn want(&mut self, event: &Event, sequence: &Sequence, time: Tick, wide: u32, context: &egui::Context) {
+        if self.coming.as_ref().is_some_and(|coming| coming.is(sequence, time, wide)) {
+            return;
+        }
+        let (asks, _) = self.maker.get_or_insert_with(|| {
+            let (asks, asked) = mpsc::channel::<Ask>();
+            let (made, frames) = mpsc::channel();
+            std::thread::spawn(move || {
+                let mut renderer = Renderer::new();
+                while let Ok(mut ask) = asked.recv() {
+                    // Only the newest frame asked for is worth making.
+                    while let Ok(newer) = asked.try_recv() {
+                        ask = newer;
+                    }
+                    let (event, wanted, context) = ask;
+                    let frame = renderer.frame_within(&event, &wanted.sequence, wanted.time, wanted.wide);
+                    if made.send((wanted, frame)).is_err() {
+                        break;
+                    }
+                    context.request_repaint();
+                }
+            });
+            (asks, frames)
+        });
+        let wanted = Wanted { sequence: sequence.clone(), time, wide };
+        if asks.send((event.clone(), wanted.clone(), context.clone())).is_ok() {
+            self.coming = Some(wanted);
+        }
+    }
+
+    /// The newest frame that has come since the last call.
+    fn take(&mut self) -> Option<Made> {
+        let (_, frames) = self.maker.as_ref()?;
+        let newest = frames.try_iter().last()?;
+        if self.coming.as_ref() == Some(&newest.0) {
+            self.coming = None;
+        }
+        Some(newest)
+    }
 }
 
 /// A movie being written on another thread.
@@ -676,15 +744,16 @@ impl CutCraft {
             let time = sequence.format.rate.snap(self.playhead);
             // No more pixels than the preview has room for, in steps so that resizing does not render each frame anew.
             let wide = ((rect.width() * ui.ctx().pixels_per_point()) as u32).next_multiple_of(160).clamp(160, 1920);
-            let current = self.viewer.shown.as_ref().is_some_and(|(of, at, width, _, _)| *at == time && *width == wide && of == sequence);
-            if !current {
-                let frame = self.viewer.renderer.frame_within(event, sequence, time, wide);
+            if let Some((wanted, frame)) = self.viewer.take() {
                 let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
                 let texture = ui.ctx().load_texture("cutcraft preview", image, egui::TextureOptions::LINEAR);
-                self.viewer.shown = Some((sequence.clone(), time, wide, texture, frame.notes));
+                self.viewer.shown = Some((wanted, texture, frame.notes));
+            }
+            if !self.viewer.shown.as_ref().is_some_and(|(shown, _, _)| shown.is(sequence, time, wide)) {
+                self.viewer.want(event, sequence, time, wide, ui.ctx());
             }
         }
-        if let Some((_, _, _, texture, notes)) = &self.viewer.shown {
+        if let Some((_, texture, notes)) = &self.viewer.shown {
             let size = texture.size_vec2();
             let scale = (rect.width() / size.x).min(rect.height() / size.y);
             let fitted = Rect::from_center_size(rect.center(), size * scale);
@@ -1305,5 +1374,33 @@ mod tests {
         assert_eq!(other.document.library().events[0].assets, assets, "{}", other.status);
         assert_eq!(other.path, saved.display().to_string());
         let _ = std::fs::remove_file(saved);
+    }
+
+    /// The preview's frames are made off the window's thread: the newest one asked for comes, in the size asked for.
+    #[test]
+    fn the_newest_frame_asked_for_comes() {
+        let mut app = CutCraft::open(None);
+        let second = Tick::from_seconds_f64(1.0);
+        app.edit(Edit::Append { node: Node::new("Words", Content::Title { text: "Hello".into() }, second) });
+        let library = app.document.library().clone();
+        let (event, sequence) = (&library.events[0], &library.events[0].sequences[0]);
+        let context = egui::Context::default();
+        let mut viewer = Viewer::default();
+        let last = Tick::from_seconds_f64(0.5);
+        for time in [Tick::ZERO, Tick::from_seconds_f64(0.25), last] {
+            viewer.want(event, sequence, time, 320, &context);
+        }
+        let waited = std::time::Instant::now();
+        let mut came = Vec::new();
+        while came.last().is_none_or(|(wanted, _): &Made| wanted.time != last) {
+            assert!(waited.elapsed() < std::time::Duration::from_secs(60), "the frame never came");
+            came.extend(viewer.take());
+            std::thread::yield_now();
+        }
+        let (wanted, frame) = came.last().unwrap();
+        assert!(wanted.is(sequence, last, 320));
+        assert_eq!(frame.width, 320);
+        assert!(frame.rgba.iter().any(|value| *value > 0), "the title is in it");
+        assert!(viewer.coming.is_none());
     }
 }
