@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+repository = "https://github.com/hsmith-dev/CutCraft"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[workspace.dependencies]
+cutcraft-doc = { path = "crates/cutcraft-doc" }
+# Every craft-libs crate at one rev that is merged on storytold/craft-libs `main`.
+craft-time = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }
+craft-timeline = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b", features = ["xml", "otio"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+craft-atomic = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }
+clap = { version = "4", features = ["derive"] }
+craft = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b", features = ["ui-app"] }
+egui = { version = "0.37", default-features = false }
+
+# The egui family and winit at the revisions craft-libs builds against at the rev above (`craft::egui_fork`).
+[patch.crates-io]
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
+egui_glow = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "3825167ffcd80f99c1c72993f084d7cd86c50ba9" }
+winit = { git = "https://github.com/storytold/winit.git", rev = "b760984a9ed185e0ad3458b5f958f03a05a4cc61" }
+# Crates craft-libs carries with its own fixes (its `vendor/` folder), at the same rev.
+linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }
+skrifa = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }

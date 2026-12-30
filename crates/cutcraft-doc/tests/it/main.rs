@@ -1,0 +1,256 @@
+//! The behaviour of sequences under edits, and of documents written and read back.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use craft_timeline::Report;
+use cutcraft_doc::interchange::{self, Document as Doc};
+use cutcraft_doc::{
+    Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, EditError, Event, Format, FrameRate, Library, MediaLengths, Node, NodeId, Place,
+    Sequence, SequenceRef, Tick, VideoInfo,
+};
+
+const A: AssetId = AssetId(1);
+
+fn frames(count: i64) -> Tick {
+    FrameRate::FPS_24.tick_of(count)
+}
+
+fn clip(name: &str, from: i64, length: i64) -> Node {
+    Node::new(name, Content::Media { asset: A, source_in: frames(from) }, frames(length))
+}
+
+fn media() -> MediaLengths {
+    [(A, frames(1000))].into_iter().collect()
+}
+
+/// A, B and C on the spine, 48 frames each.
+fn three() -> Sequence {
+    let mut sequence = Sequence::new("Cut", Format::default());
+    for (index, name) in ["A", "B", "C"].into_iter().enumerate() {
+        sequence.apply(Edit::Append { node: clip(name, 100 * index as i64, 48) }, &media()).unwrap();
+    }
+    sequence
+}
+
+fn names(sequence: &Sequence) -> Vec<&str> {
+    sequence.spine.iter().map(|node| node.name.as_str()).collect()
+}
+
+fn id(sequence: &Sequence, name: &str) -> NodeId {
+    sequence.placed().iter().find(|placed| placed.node.name == name).unwrap().node.id
+}
+
+#[test]
+fn insert_in_a_node_cuts_it_and_pushes_the_rest_later() {
+    let mut sequence = three();
+    let before = sequence.duration();
+    let c_before = sequence.start_of_node(id(&sequence, "C")).unwrap();
+    sequence.apply(Edit::Insert { at: frames(60), node: clip("X", 0, 24) }, &media()).unwrap();
+    assert_eq!(names(&sequence), ["A", "B", "X", "B", "C"]);
+    assert_eq!(sequence.duration(), before + frames(24));
+    assert_eq!(sequence.start_of_node(id(&sequence, "C")).unwrap(), c_before + frames(24));
+    // The second half of B goes on where the first half stops.
+    let Content::Media { source_in, .. } = sequence.spine[3].content else { panic!() };
+    assert_eq!(source_in, frames(100 + 12));
+}
+
+#[test]
+fn overwrite_moves_nothing_after_it() {
+    let mut sequence = three();
+    let before = sequence.duration();
+    sequence.apply(Edit::Overwrite { at: frames(24), node: clip("X", 0, 48) }, &media()).unwrap();
+    assert_eq!(names(&sequence), ["A", "X", "B", "C"]);
+    assert_eq!(sequence.duration(), before);
+    assert_eq!(sequence.start_of_node(id(&sequence, "C")).unwrap(), frames(96));
+}
+
+#[test]
+fn delete_closes_up_and_lift_leaves_a_gap() {
+    let mut deleted = three();
+    deleted.apply(Edit::Delete { id: id(&deleted, "B") }, &media()).unwrap();
+    assert_eq!(deleted.start_of_node(id(&deleted, "C")).unwrap(), frames(48));
+
+    let mut lifted = three();
+    lifted.apply(Edit::Lift { id: id(&lifted, "B") }, &media()).unwrap();
+    assert_eq!(lifted.start_of_node(id(&lifted, "C")).unwrap(), frames(96));
+    assert!(lifted.spine[1].is_gap());
+}
+
+#[test]
+fn an_attached_node_follows_its_parent() {
+    let mut sequence = three();
+    sequence.apply(Edit::Attach { at: frames(60), lane: 1, node: clip("Over", 0, 24) }, &media()).unwrap();
+    let over = id(&sequence, "Over");
+    assert_eq!(sequence.start_of_node(over).unwrap(), frames(60));
+    // Something put in before the parent moves both.
+    sequence.apply(Edit::Insert { at: Tick::ZERO, node: clip("X", 0, 24) }, &media()).unwrap();
+    assert_eq!(sequence.start_of_node(over).unwrap(), frames(84));
+    // The parent moved to the front takes it along.
+    sequence.apply(Edit::Reorder { id: id(&sequence, "B"), to: 0 }, &media()).unwrap();
+    assert_eq!(sequence.start_of_node(over).unwrap(), frames(12));
+    // Deleting the parent deletes it; lifting would have kept it.
+    sequence.apply(Edit::Delete { id: id(&sequence, "B") }, &media()).unwrap();
+    assert!(sequence.node(over).is_none());
+}
+
+#[test]
+fn a_cut_parent_keeps_each_attached_node_where_it_plays() {
+    let mut sequence = three();
+    sequence.apply(Edit::Attach { at: frames(80), lane: 1, node: clip("Late", 0, 8) }, &media()).unwrap();
+    sequence.apply(Edit::Cut { at: frames(72), all: false }, &media()).unwrap();
+    let late = id(&sequence, "Late");
+    assert_eq!(sequence.start_of_node(late).unwrap(), frames(80));
+    assert_eq!(sequence.place_of(late), Some(Place::Attached { parent: 2, index: 0 }));
+}
+
+#[test]
+fn attaching_past_the_end_holds_the_place_with_a_gap() {
+    let mut sequence = three();
+    sequence.apply(Edit::Attach { at: frames(200), lane: -1, node: clip("Music", 0, 48) }, &media()).unwrap();
+    assert_eq!(sequence.start_of_node(id(&sequence, "Music")).unwrap(), frames(200));
+    assert!(sequence.extent() > sequence.duration());
+    // The gap goes when nothing needs it.
+    sequence.apply(Edit::Delete { id: id(&sequence, "Music") }, &media()).unwrap();
+    assert_eq!(names(&sequence), ["A", "B", "C"]);
+}
+
+#[test]
+fn trims_ripple_and_stop_at_the_media() {
+    let mut sequence = three();
+    let c = id(&sequence, "C");
+    sequence.apply(Edit::Trim { id: id(&sequence, "B"), edge: Edge::End, delta: frames(-12) }, &media()).unwrap();
+    assert_eq!(sequence.start_of_node(c).unwrap(), frames(84));
+    // A starts at the head of its media: its start cannot go earlier.
+    let a = id(&sequence, "A");
+    assert_eq!(sequence.apply(Edit::Trim { id: a, edge: Edge::Start, delta: frames(-10) }, &media()), Err(EditError::NothingToDo));
+    // An end cannot pass the end of the media, however far it is asked to go.
+    sequence.apply(Edit::Trim { id: c, edge: Edge::End, delta: frames(5000) }, &media()).unwrap();
+    let node = sequence.node(c).unwrap();
+    let Content::Media { source_in, .. } = node.content else { panic!() };
+    assert_eq!(source_in + node.duration, frames(1000));
+    // A node never trims away to nothing.
+    sequence.apply(Edit::Trim { id: a, edge: Edge::End, delta: frames(-5000) }, &media()).unwrap();
+    assert!(sequence.node(a).unwrap().duration > Tick::ZERO);
+}
+
+#[test]
+fn roll_and_slip_keep_the_length_of_the_sequence() {
+    let mut sequence = three();
+    let before = sequence.duration();
+    let b = id(&sequence, "B");
+    sequence.apply(Edit::Roll { id: id(&sequence, "A"), delta: frames(10) }, &media()).unwrap();
+    assert_eq!(sequence.duration(), before);
+    assert_eq!(sequence.start_of_node(b).unwrap(), frames(58));
+    sequence.apply(Edit::Slip { id: b, delta: frames(20) }, &media()).unwrap();
+    assert_eq!(sequence.duration(), before);
+    let Content::Media { source_in, .. } = sequence.node(b).unwrap().content else { panic!() };
+    assert_eq!(source_in, frames(130));
+}
+
+#[test]
+fn a_refused_edit_changes_nothing() {
+    let mut sequence = three();
+    let before = sequence.clone();
+    assert!(sequence.apply(Edit::Attach { at: frames(10), lane: 0, node: clip("X", 0, 10) }, &media()).is_err());
+    assert!(sequence.apply(Edit::Append { node: clip("X", 0, 0) }, &media()).is_err());
+    assert!(sequence.apply(Edit::Delete { id: NodeId(999) }, &media()).is_err());
+    assert!(sequence.apply(Edit::SetOpacity { id: id(&sequence, "A"), opacity: f64::NAN }, &media()).is_err());
+    assert_eq!(sequence, before);
+}
+
+fn library() -> Library {
+    let mut library = Library::new("Test");
+    let asset = library.take_asset_id();
+    assert_eq!(asset, A);
+    let mut event = Event::new("Shoot");
+    event.assets.push(Asset {
+        id: asset,
+        name: "take1.mov".into(),
+        path: Some("/media/take1.mov".into()),
+        duration: frames(1000),
+        video: Some(VideoInfo { width: 1920, height: 1080, rate: FrameRate::FPS_24 }),
+        audio: Some(AudioInfo { sample_rate: 48_000, channels: 2 }),
+        keywords: Vec::new(),
+        rating: Default::default(),
+    });
+    let mut sequence = three();
+    sequence.apply(Edit::Lift { id: id(&sequence, "B") }, &media()).unwrap();
+    sequence.apply(Edit::Attach { at: frames(60), lane: 1, node: clip("Over", 300, 24) }, &media()).unwrap();
+    event.sequences.push(sequence);
+    library.events.push(event);
+    library
+}
+
+#[test]
+fn undo_and_redo_restore_the_library() {
+    let mut document = Document::new(library());
+    let at = SequenceRef::default();
+    let before = document.library().clone();
+    document.edit(at, Edit::Append { node: clip("D", 0, 24) }).unwrap();
+    let after = document.library().clone();
+    assert_ne!(before, after);
+    assert!(document.undo());
+    assert_eq!(*document.library(), before);
+    assert!(document.redo());
+    assert_eq!(*document.library(), after);
+    // A refused edit is not a step.
+    assert!(document.undo());
+    assert!(document.edit(at, Edit::Delete { id: NodeId(999) }).is_err());
+    assert!(!document.can_undo());
+}
+
+#[test]
+fn a_library_reads_back_what_it_wrote_and_refuses_a_later_format() {
+    let library = library();
+    let text = library.to_json().unwrap();
+    assert_eq!(Library::from_json(&text).unwrap(), library);
+    let later = text.replacen("\"version\": 1", "\"version\": 99", 1);
+    assert!(Library::from_json(&later).is_err());
+    assert!(Library::from_json("{").is_err());
+}
+
+/// What plays when: name, start, length, lane and where in the media, without ids.
+fn plays(sequence: &Sequence) -> Vec<(String, Tick, Tick, i32, Option<Tick>)> {
+    let mut out: Vec<_> = sequence
+        .placed()
+        .iter()
+        .filter(|placed| !placed.node.is_gap())
+        .map(|placed| {
+            let source = match placed.node.content {
+                Content::Media { source_in, .. } => Some(source_in),
+                _ => None,
+            };
+            (placed.node.name.clone(), placed.start, placed.node.duration, placed.lane, source)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn documents_read_back_what_plays_when() {
+    let library = library();
+    let event = &library.events[0];
+    for document in [Doc::Fcpxml, Doc::Otio] {
+        let mut report = Report::default();
+        let text = interchange::write(event, &event.sequences[0], document, &mut report).unwrap();
+        if std::env::var_os("CUTCRAFT_DUMP").is_some() {
+            println!("{text}");
+        }
+        let mut into = Library::new("Read");
+        let read = interchange::read(&text, document, "Read", &mut into, &mut report).unwrap();
+        assert_eq!(read.sequences.len(), 1, "{document:?}");
+        assert_eq!(plays(&read.sequences[0]), plays(&event.sequences[0]), "{document:?}: {report:?}");
+        assert_eq!(read.sequences[0].format, event.sequences[0].format);
+        assert_eq!(read.assets.len(), 1);
+        assert_eq!(read.assets[0].path.as_deref(), Some("/media/take1.mov"));
+    }
+}
+
+#[test]
+fn a_document_that_is_not_one_is_an_error() {
+    let mut report = Report::default();
+    let mut into = Library::new("Read");
+    for document in [Doc::Fcpxml, Doc::Otio] {
+        assert!(interchange::read("not a timeline", document, "Read", &mut into, &mut report).is_err());
+    }
+}

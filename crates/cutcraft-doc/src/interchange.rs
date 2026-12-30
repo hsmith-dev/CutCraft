@@ -1,0 +1,378 @@
+//! Sequences to and from the timeline documents other editors read: FCPXML and OpenTimelineIO.
+//!
+//! The documents themselves are read and written by `craft-timeline`, which describes an edit as
+//! tracks. This module turns a trackless sequence into tracks and back:
+//!
+//! - the spine is video track 1, and a gap is a hole in it;
+//! - a node attached in lane `n` above the spine is on video track `n + 1`;
+//! - a node attached below the spine is on a sound track past the ones the picture's sound uses;
+//! - media with picture and sound is one clip on a video track linked to one on the sound track
+//!   of the same number.
+//!
+//! Whatever a document cannot hold, or holds that a sequence cannot, is named in the [`Report`].
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use craft_time::Tick;
+use craft_timeline::build::{Imported, param, set_param};
+use craft_timeline::fx::{OPACITY, Standard};
+use craft_timeline::interchange::{
+    AudioStreamInfo, Catalog, ClipId, ItemId, ItemKind, Label, Marker as TrackMarker, MarkerId, MarkerKind, MediaClip, MediaInfo, MediaKind,
+    MediaRef, Param, ParamValue, Project, Sequence as TrackSequence, SequenceSettings, Track, TrackId, TrackItem, TrackKind, VideoStreamInfo,
+};
+use craft_timeline::{ExportOptions, FcpxmlVersion, Format as DocFormat, ImportOptions, Report};
+
+use crate::edit::{Edit, MediaLengths};
+use crate::model::{Asset, AssetId, AudioInfo, Content, Event, Format, Library, Marker, Node, Sequence, VideoInfo};
+
+/// The name CutCraft's own data goes under in documents that can carry it.
+const NAMESPACE: &str = "cutcraft";
+
+/// The document formats CutCraft reads and writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Document {
+    Fcpxml,
+    Otio,
+}
+
+impl Document {
+    /// The format of a file with this extension, with or without its dot.
+    pub fn from_extension(extension: &str) -> Option<Document> {
+        match DocFormat::from_extension(extension)? {
+            DocFormat::Fcpxml => Some(Document::Fcpxml),
+            DocFormat::Otio => Some(Document::Otio),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error(pub String);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// What a node keeps in a document's application data.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Extra {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+}
+
+fn extra_of(node: &Node) -> Option<String> {
+    let title = match &node.content {
+        Content::Title { text } => Some(text.clone()),
+        _ => None,
+    };
+    if node.role.is_empty() && title.is_none() {
+        return None;
+    }
+    serde_json::to_string(&Extra { role: node.role.clone(), title }).ok()
+}
+
+fn track_item(project: &mut Project, item: ItemId, kind: TrackKind, node: &Node, start: Tick, link: Option<u64>) -> TrackItem {
+    let source_in = match &node.content {
+        Content::Media { source_in, .. } => *source_in,
+        _ => Tick::ZERO,
+    };
+    let mut out = TrackItem {
+        id: ClipId(project.alloc_id()),
+        item,
+        name: node.name.clone(),
+        label: Label::Iris,
+        start,
+        duration: node.duration,
+        source_in,
+        speed: 1.0,
+        reverse: false,
+        enabled: node.enabled,
+        link,
+        group: None,
+        effects: Standard.intrinsic(kind),
+        markers: node
+            .markers
+            .iter()
+            .map(|marker| TrackMarker {
+                id: MarkerId(project.alloc_id()),
+                start: source_in + marker.offset,
+                duration: Tick::ZERO,
+                name: marker.name.clone(),
+                comment: String::new(),
+                kind: MarkerKind::Comment,
+                color: Label::Iris,
+                url: String::new(),
+                author: String::new(),
+                ext: None,
+            })
+            .collect(),
+        gain_db: node.gain_db,
+        frame_hold: None,
+        scale_to_frame: false,
+        source_channels: Vec::new(),
+        ext: extra_of(node),
+    };
+    if kind == TrackKind::Video && node.opacity < 1.0 {
+        set_param(&Standard, &mut out, OPACITY, "opacity", Param::new(ParamValue::Float(node.opacity * 100.0)));
+    }
+    out
+}
+
+/// Puts `item` on the first track at or after `from` where it overlaps nothing, and returns that track's index.
+fn place(project: &mut Project, tracks: &mut Vec<Track>, kind: TrackKind, from: usize, item: TrackItem) -> usize {
+    let mut index = from;
+    loop {
+        while tracks.len() <= index {
+            let name = format!("{}{}", if kind == TrackKind::Video { "V" } else { "A" }, tracks.len() + 1);
+            tracks.push(Track::new(TrackId(project.alloc_id()), kind, name));
+        }
+        if !tracks[index].items.iter().any(|other| other.range().overlaps(&item.range())) {
+            tracks[index].items.push(item);
+            return index;
+        }
+        index += 1;
+    }
+}
+
+/// The sequence as a track project, and the sequence's item in it.
+pub fn to_tracks(event: &Event, sequence: &Sequence, report: &mut Report) -> (Project, ItemId) {
+    let mut project = Project::new(&sequence.name);
+    let mut items: BTreeMap<AssetId, ItemId> = BTreeMap::new();
+    let mut title_item = None;
+    let mut video: Vec<Track> = Vec::new();
+    let mut audio: Vec<Track> = Vec::new();
+    let top_lane = sequence.placed().iter().map(|placed| placed.lane).max().unwrap_or(0).max(0) as usize;
+
+    for placed in sequence.placed() {
+        let node = placed.node;
+        let lane_up = placed.lane.max(0) as usize;
+        match &node.content {
+            Content::Gap => {}
+            Content::Title { .. } => {
+                let format = sequence.format;
+                let item = *title_item.get_or_insert_with(|| {
+                    let kind = ItemKind::Uncarried {
+                        what: "Title".into(),
+                        width: format.width,
+                        height: format.height,
+                        rate: format.rate,
+                        duration: Tick::ZERO,
+                    };
+                    project.add_item("Title", Label::Iris, kind, None)
+                });
+                if placed.lane < 0 {
+                    report.warn(format!("the title \"{}\" is below the spine and was left out", node.name));
+                    continue;
+                }
+                let clip = track_item(&mut project, item, TrackKind::Video, node, placed.start, None);
+                place(&mut project, &mut video, TrackKind::Video, lane_up, clip);
+            }
+            Content::Media { asset, .. } => {
+                let Some(asset) = event.asset(*asset) else {
+                    report.warn(format!("\"{}\" uses media the event does not have and was left out", node.name));
+                    continue;
+                };
+                let item = *items.entry(asset.id).or_insert_with(|| {
+                    let info = MediaInfo {
+                        name: asset.name.clone(),
+                        kind: if asset.video.is_some() { MediaKind::Movie } else { MediaKind::AudioOnly },
+                        duration: asset.duration,
+                        video: asset.video.map(|video| VideoStreamInfo {
+                            width: video.width,
+                            height: video.height,
+                            frame_rate: video.rate,
+                            par: (1, 1),
+                        }),
+                        audio_streams: asset
+                            .audio
+                            .map(|audio| AudioStreamInfo { sample_rate: audio.sample_rate, channels: audio.channels, bits_per_sample: None })
+                            .into_iter()
+                            .collect(),
+                        start_timecode: None,
+                    };
+                    let media = MediaRef::File { path: asset.path.clone().unwrap_or_else(|| asset.name.clone()) };
+                    let clip = MediaClip { media, info, interpret_frame_rate: None, markers: Vec::new(), offline: asset.path.is_none() };
+                    project.add_item(&asset.name, Label::Iris, ItemKind::Media(Box::new(clip)), None)
+                });
+                let picture = asset.video.is_some() && placed.lane >= 0;
+                if asset.video.is_some() && placed.lane < 0 && asset.audio.is_none() {
+                    report.warn(format!("\"{}\" is a picture below the spine and was left out", node.name));
+                    continue;
+                }
+                let sound = asset.audio.is_some() || asset.video.is_none();
+                let link = (picture && sound).then(|| project.alloc_id());
+                let mut track = lane_up;
+                if picture {
+                    let clip = track_item(&mut project, item, TrackKind::Video, node, placed.start, link);
+                    track = place(&mut project, &mut video, TrackKind::Video, lane_up, clip);
+                }
+                if sound {
+                    let from = if placed.lane < 0 { top_lane + placed.lane.unsigned_abs() as usize } else { track };
+                    let clip = track_item(&mut project, item, TrackKind::Audio, node, placed.start, link);
+                    place(&mut project, &mut audio, TrackKind::Audio, from, clip);
+                }
+            }
+        }
+    }
+    for track in video.iter_mut().chain(audio.iter_mut()) {
+        track.sort();
+    }
+    let format = sequence.format;
+    let mut tracks = TrackSequence::new(SequenceSettings {
+        width: format.width,
+        height: format.height,
+        frame_rate: format.rate,
+        par: (1, 1),
+        sample_rate: format.sample_rate,
+        drop_frame: false,
+    });
+    tracks.video_tracks = video;
+    tracks.audio_tracks = audio;
+    let id = project.add_item(&sequence.name, Label::Iris, ItemKind::Sequence(Box::new(tracks)), None);
+    (project, id)
+}
+
+/// The sequence as the text of a document.
+pub fn write(event: &Event, sequence: &Sequence, document: Document, report: &mut Report) -> Result<String, Error> {
+    let (project, id) = to_tracks(event, sequence, report);
+    let options = ExportOptions {
+        relative_to: None,
+        name: Some(&sequence.name),
+        catalog: &Standard,
+        namespace: NAMESPACE,
+        xmeml_version: 5,
+        fcpxml_version: FcpxmlVersion::default(),
+    };
+    match document {
+        Document::Fcpxml => craft_timeline::fcpxml::export(&project, id, &options, report),
+        Document::Otio => craft_timeline::otio::export(&project, id, &options, report),
+    }
+    .map_err(|error| Error(error.to_string()))
+}
+
+fn node_of(project: &Project, clip: &TrackItem, assets: &BTreeMap<ItemId, AssetId>, report: &mut Report) -> Node {
+    let extra: Extra = clip.ext.as_deref().and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
+    let mut source_in = clip.source_in;
+    let content = match project.resolve_media(clip.item) {
+        Some((item, _, range)) => match assets.get(&item) {
+            Some(asset) => {
+                if let Some(range) = range {
+                    source_in += range.start;
+                }
+                Content::Media { asset: *asset, source_in }
+            }
+            None => {
+                report.warn(format!("\"{}\" is generated media and became a gap", clip.name));
+                Content::Gap
+            }
+        },
+        None => match extra.title.clone() {
+            Some(text) => Content::Title { text },
+            None => {
+                report.warn(format!("\"{}\" is not media (a nested sequence or a generator) and became a gap", clip.name));
+                Content::Gap
+            }
+        },
+    };
+    if clip.speed != 1.0 || clip.reverse || clip.frame_hold.is_some() {
+        report.warn(format!("the speed change of \"{}\" was not kept", clip.name));
+    }
+    let mut node = Node::new(clip.name.clone(), content, clip.duration);
+    node.enabled = clip.enabled;
+    node.gain_db = if clip.gain_db.is_finite() { clip.gain_db.clamp(-96.0, 24.0) } else { 0.0 };
+    node.opacity = param(clip, OPACITY, "opacity").and_then(|param| param.value.as_f64()).map_or(1.0, |percent| (percent / 100.0).clamp(0.0, 1.0));
+    node.role = extra.role;
+    node.markers = clip
+        .markers
+        .iter()
+        .map(|marker| Marker { offset: marker.start - clip.source_in, name: marker.name.clone() })
+        .filter(|marker| marker.offset >= Tick::ZERO && marker.offset < clip.duration)
+        .collect();
+    node
+}
+
+/// What a document holds, as an event: its media, and a sequence for each of its timelines.
+pub fn from_tracks(imported: &Imported, name: &str, library: &mut Library, report: &mut Report) -> Event {
+    let project = &imported.project;
+    let mut event = Event::new(name);
+    let mut assets: BTreeMap<ItemId, AssetId> = BTreeMap::new();
+    for (id, item) in &project.items {
+        let Some(media) = item.as_media() else { continue };
+        let MediaRef::File { path } = &media.media else { continue };
+        let asset = library.take_asset_id();
+        assets.insert(*id, asset);
+        event.assets.push(Asset {
+            id: asset,
+            name: item.name.clone(),
+            path: (!media.offline).then(|| path.clone()),
+            duration: media.info.duration,
+            video: media.info.video.as_ref().map(|video| VideoInfo { width: video.width, height: video.height, rate: video.frame_rate }),
+            audio: media.info.audio().map(|audio| AudioInfo { sample_rate: audio.sample_rate, channels: audio.channels }),
+            keywords: Vec::new(),
+            rating: Default::default(),
+        });
+    }
+    let unbounded = MediaLengths::new();
+    for id in &imported.sequences {
+        let (Some(item), Some(tracks)) = (project.item(*id), project.sequence(*id)) else { continue };
+        let settings = &tracks.settings;
+        let format = Format { width: settings.width, height: settings.height, rate: settings.frame_rate, sample_rate: settings.sample_rate };
+        let mut sequence = Sequence::new(item.name.clone(), format);
+        let transitions: usize = tracks.all_tracks().map(|track| track.transitions.len()).sum();
+        if transitions > 0 {
+            report.warn(format!("{transitions} transitions were not kept"));
+        }
+        // The sound of a picture is part of the picture's node.
+        let with_picture: BTreeSet<u64> = tracks.video_tracks.iter().flat_map(|track| &track.items).filter_map(|clip| clip.link).collect();
+        let mut failed = 0usize;
+        if let Some(spine) = tracks.video_tracks.first() {
+            let mut clips: Vec<&TrackItem> = spine.items.iter().collect();
+            clips.sort_by_key(|clip| clip.start);
+            for clip in clips {
+                // A clip that starts after the spine's end goes in at its own time, which leaves a gap before it.
+                let at = clip.start.max(sequence.duration());
+                if sequence.apply(Edit::Insert { at, node: node_of(project, clip, &assets, report) }, &unbounded).is_err() {
+                    failed += 1;
+                }
+            }
+        }
+        for (index, track) in tracks.video_tracks.iter().enumerate().skip(1) {
+            for clip in &track.items {
+                let node = node_of(project, clip, &assets, report);
+                if sequence.apply(Edit::Attach { at: clip.start, lane: index as i32, node }, &unbounded).is_err() {
+                    failed += 1;
+                }
+            }
+        }
+        for (index, track) in tracks.audio_tracks.iter().enumerate() {
+            for clip in track.items.iter().filter(|clip| !clip.link.is_some_and(|link| with_picture.contains(&link))) {
+                let node = node_of(project, clip, &assets, report);
+                if sequence.apply(Edit::Attach { at: clip.start, lane: -(index as i32) - 1, node }, &unbounded).is_err() {
+                    failed += 1;
+                }
+            }
+        }
+        if failed > 0 {
+            report.warn(format!("{failed} clips of \"{}\" have no length and were left out", item.name));
+        }
+        event.sequences.push(sequence);
+    }
+    event
+}
+
+/// Reads a document into a new event named `name`. Media ids come from `library`; the event is not added to it.
+pub fn read(text: &str, document: Document, name: &str, library: &mut Library, report: &mut Report) -> Result<Event, Error> {
+    let options = ImportOptions { base_dir: None, name: Some(name), catalog: &Standard, namespace: NAMESPACE };
+    let imported = match document {
+        Document::Fcpxml => craft_timeline::fcpxml::import(text, &options, report),
+        Document::Otio => craft_timeline::otio::import(text, &options, report),
+    }
+    .map_err(|error| Error(error.to_string()))?;
+    Ok(from_tracks(&imported, name, library, report))
+}

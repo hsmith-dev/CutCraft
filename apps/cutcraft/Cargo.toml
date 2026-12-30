@@ -1,0 +1,18 @@
+[package]
+name = "cutcraft"
+description = "CutCraft: a trackless, rippling video editor."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+craft = { workspace = true }
+craft-atomic = { workspace = true }
+craft-timeline = { workspace = true }
+cutcraft-doc = { workspace = true }
+egui = { workspace = true }

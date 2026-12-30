@@ -1,0 +1,288 @@
+//! CutCraft without the window. Every command reads a library file, does one thing and, when it
+//! changed the library, writes the file back in one step.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+use craft_timeline::Report;
+use cutcraft_doc::interchange::{self, Document as TimelineDocument};
+use cutcraft_doc::{Asset, AudioInfo, Document, Edit, Event, Format, FrameRate, Library, Sequence, SequenceRef, VideoInfo};
+
+#[derive(Parser)]
+#[command(name = "cutcraft-cli", version, about = "CutCraft without the window")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Make an empty library file. Refuses to replace a file that exists.
+    New {
+        library: PathBuf,
+        #[arg(long, default_value = "Untitled")]
+        name: String,
+    },
+    /// List the events, media and sequences of a library.
+    Info {
+        library: PathBuf,
+        /// Print the whole library as JSON instead.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add an event.
+    AddEvent { library: PathBuf, name: String },
+    /// Add a sequence to an event.
+    AddSequence {
+        library: PathBuf,
+        name: String,
+        #[arg(long, default_value_t = 0)]
+        event: usize,
+        #[arg(long, default_value_t = 1920)]
+        width: u32,
+        #[arg(long, default_value_t = 1080)]
+        height: u32,
+        /// Frames per second, as a whole number or a fraction such as 30000/1001.
+        #[arg(long, default_value = "24")]
+        rate: String,
+    },
+    /// Add a piece of media to an event by describing it. The file is not opened.
+    AddMedia {
+        library: PathBuf,
+        path: String,
+        #[arg(long, default_value_t = 0)]
+        event: usize,
+        /// Length in seconds.
+        #[arg(long)]
+        seconds: f64,
+        /// The picture, as WIDTHxHEIGHT. Leave out for sound only.
+        #[arg(long)]
+        picture: Option<String>,
+        #[arg(long, default_value = "24")]
+        rate: String,
+        /// Sound channels. 0 for none.
+        #[arg(long, default_value_t = 2)]
+        channels: u32,
+    },
+    /// Apply one edit, given as JSON, to a sequence. `cutcraft-cli edits` lists the edits.
+    Edit {
+        library: PathBuf,
+        edit: String,
+        #[arg(long, default_value_t = 0)]
+        event: usize,
+        #[arg(long, default_value_t = 0)]
+        sequence: usize,
+    },
+    /// Print an example of every edit as JSON.
+    Edits,
+    /// Read an FCPXML or OpenTimelineIO document into a new event.
+    Import {
+        library: PathBuf,
+        document: PathBuf,
+        /// The event's name. The document's file name when left out.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Write a sequence as an FCPXML or OpenTimelineIO document, by the output's extension.
+    Export {
+        library: PathBuf,
+        document: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        event: usize,
+        #[arg(long, default_value_t = 0)]
+        sequence: usize,
+    },
+}
+
+fn read(path: &Path) -> Result<Library, String> {
+    let text = std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    Library::from_json(&text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn write(path: &Path, library: &Library) -> Result<(), String> {
+    let text = library.to_json().map_err(|error| error.to_string())?;
+    craft_atomic::atomic_write(path, text.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn rate(text: &str) -> Result<FrameRate, String> {
+    let (num, den) = text.split_once('/').unwrap_or((text, "1"));
+    match (num.trim().parse::<i64>(), den.trim().parse::<i64>()) {
+        (Ok(num), Ok(den)) if num > 0 && den > 0 && num / den <= 1000 => Ok(FrameRate::new(num, den)),
+        _ => Err(format!("\"{text}\" is not a frame rate")),
+    }
+}
+
+fn document_format(path: &Path) -> Result<TimelineDocument, String> {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .and_then(TimelineDocument::from_extension)
+        .ok_or_else(|| format!("{}: the extension must be .fcpxml or .otio", path.display()))
+}
+
+fn print_report(report: &Report) {
+    for entry in &report.entries {
+        let times = if entry.count > 1 { format!(" ({} times)", entry.count) } else { String::new() };
+        eprintln!("note: {}{times}", entry.message);
+    }
+}
+
+fn info(library: &Library) {
+    println!("{} ({} events)", library.name, library.events.len());
+    for (index, event) in library.events.iter().enumerate() {
+        println!("event {index}: {}", event.name);
+        for asset in &event.assets {
+            let picture = asset.video.map_or("no picture".to_string(), |video| format!("{}x{} at {}", video.width, video.height, video.rate.label()));
+            let sound = asset.audio.map_or("no sound".to_string(), |audio| format!("{} channels", audio.channels));
+            println!("  media {}: {} ({:.2} s, {picture}, {sound})", asset.id.0, asset.name, asset.duration.seconds());
+        }
+        for (at, sequence) in event.sequences.iter().enumerate() {
+            let format = sequence.format;
+            println!(
+                "  sequence {at}: {} ({}x{} at {}, {:.2} s)",
+                sequence.name,
+                format.width,
+                format.height,
+                format.rate.label(),
+                sequence.extent().seconds()
+            );
+            for placed in sequence.placed() {
+                let lane = if placed.lane == 0 { "spine".to_string() } else { format!("lane {:+}", placed.lane) };
+                println!(
+                    "    node {}: {} [{lane}] at {:.2} s for {:.2} s",
+                    placed.node.id.0,
+                    placed.node.name,
+                    placed.start.seconds(),
+                    placed.node.duration.seconds()
+                );
+            }
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<(), String> {
+    match cli.command {
+        Command::New { library, name } => {
+            let text = Library::new(name).to_json().map_err(|error| error.to_string())?;
+            craft_atomic::write_new(&library, text.as_bytes()).map_err(|error| format!("{}: {error}", library.display()))
+        }
+        Command::Info { library, json } => {
+            let library = read(&library)?;
+            if json {
+                println!("{}", library.to_json().map_err(|error| error.to_string())?);
+            } else {
+                info(&library);
+            }
+            Ok(())
+        }
+        Command::AddEvent { library, name } => {
+            let mut loaded = read(&library)?;
+            loaded.events.push(Event::new(name));
+            write(&library, &loaded)
+        }
+        Command::AddSequence { library, name, event, width, height, rate: frames } => {
+            let mut loaded = read(&library)?;
+            let format = Format { width, height, rate: rate(&frames)?, ..Format::default() };
+            let Some(into) = loaded.events.get_mut(event) else { return Err(format!("the library has no event {event}")) };
+            into.sequences.push(Sequence::new(name, format));
+            write(&library, &loaded)
+        }
+        Command::AddMedia { library, path, event, seconds, picture, rate: frames, channels } => {
+            let mut loaded = read(&library)?;
+            if !seconds.is_finite() || seconds <= 0.0 || seconds > 1.0e6 {
+                return Err("the length must be more than 0 seconds".into());
+            }
+            let frames = rate(&frames)?;
+            let video = match picture {
+                None => None,
+                Some(size) => match size.split_once('x').map(|(width, height)| (width.parse::<u32>(), height.parse::<u32>())) {
+                    Some((Ok(width), Ok(height))) if width > 0 && height > 0 => Some(VideoInfo { width, height, rate: frames }),
+                    _ => return Err(format!("\"{size}\" is not a picture size such as 1920x1080")),
+                },
+            };
+            let audio = (channels > 0).then_some(AudioInfo { sample_rate: 48_000, channels });
+            if video.is_none() && audio.is_none() {
+                return Err("media needs a picture, sound or both".into());
+            }
+            let id = loaded.take_asset_id();
+            let name = Path::new(&path).file_name().and_then(|name| name.to_str()).unwrap_or(&path).to_string();
+            let Some(into) = loaded.events.get_mut(event) else { return Err(format!("the library has no event {event}")) };
+            let duration = frames.snap_nearest(cutcraft_doc::Tick::from_seconds_f64(seconds));
+            into.assets.push(Asset { id, name, path: Some(path), duration, video, audio, keywords: Vec::new(), rating: Default::default() });
+            println!("media {}", id.0);
+            write(&library, &loaded)
+        }
+        Command::Edit { library, edit, event, sequence } => {
+            let edit: Edit = serde_json::from_str(&edit).map_err(|error| format!("the edit is not valid: {error}"))?;
+            let mut document = Document::new(read(&library)?);
+            document.edit(SequenceRef { event, sequence }, edit).map_err(|error| error.to_string())?;
+            write(&library, document.library())
+        }
+        Command::Edits => {
+            use cutcraft_doc::{AssetId, Content, Edge, Node, NodeId, Tick};
+            let second = Tick::from_seconds_f64(1.0);
+            let node = Node::new("Clip", Content::Media { asset: AssetId(1), source_in: Tick::ZERO }, second);
+            let id = NodeId(1);
+            let examples = [
+                Edit::Append { node: node.clone() },
+                Edit::Insert { at: second, node: node.clone() },
+                Edit::Overwrite { at: second, node: node.clone() },
+                Edit::Attach { at: second, lane: 1, node: Node::new("Title", Content::Title { text: "Hello".into() }, second) },
+                Edit::Delete { id },
+                Edit::Lift { id },
+                Edit::Cut { at: second, all: false },
+                Edit::Trim { id, edge: Edge::End, delta: second },
+                Edit::Roll { id, delta: second },
+                Edit::Slip { id, delta: second },
+                Edit::Reorder { id, to: 0 },
+                Edit::MoveAttached { id, at: second, lane: -1 },
+                Edit::SetEnabled { id, enabled: false },
+                Edit::SetGain { id, gain_db: -6.0 },
+                Edit::SetOpacity { id, opacity: 0.5 },
+                Edit::SetRole { id, role: "dialogue".into() },
+                Edit::Rename { id, name: "Wide".into() },
+                Edit::SetTitle { id, text: "Hello".into() },
+                Edit::AddMarker { id, offset: Tick::ZERO, name: "Here".into() },
+            ];
+            println!("Times are in ticks: {} to the second.", craft_timeline::TICKS_PER_SECOND);
+            for example in examples {
+                println!("{}", serde_json::to_string(&example).map_err(|error| error.to_string())?);
+            }
+            Ok(())
+        }
+        Command::Import { library, document, name } => {
+            let format = document_format(&document)?;
+            let mut loaded = read(&library)?;
+            let bytes = std::fs::read(&document).map_err(|error| format!("{}: {error}", document.display()))?;
+            let text = craft_timeline::decode_text(&bytes);
+            let name = name.or_else(|| document.file_stem().and_then(|stem| stem.to_str()).map(str::to_string)).unwrap_or_else(|| "Imported".into());
+            let mut report = Report::default();
+            let event =
+                interchange::read(&text, format, &name, &mut loaded, &mut report).map_err(|error| format!("{}: {error}", document.display()))?;
+            print_report(&report);
+            println!("event {}: {} media, {} sequences", loaded.events.len(), event.assets.len(), event.sequences.len());
+            loaded.events.push(event);
+            write(&library, &loaded)
+        }
+        Command::Export { library, document, event, sequence } => {
+            let format = document_format(&document)?;
+            let loaded = read(&library)?;
+            let Some(from) = loaded.events.get(event) else { return Err(format!("the library has no event {event}")) };
+            let Some(sequence) = from.sequences.get(sequence) else { return Err(format!("event {event} has no sequence {sequence}")) };
+            let mut report = Report::default();
+            let text = interchange::write(from, sequence, format, &mut report).map_err(|error| error.to_string())?;
+            print_report(&report);
+            craft_atomic::atomic_write(&document, text.as_bytes()).map_err(|error| format!("{}: {error}", document.display()))
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("cutcraft-cli: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
