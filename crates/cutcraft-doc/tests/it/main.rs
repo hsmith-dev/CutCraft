@@ -172,6 +172,7 @@ fn library() -> Library {
         keywords: Vec::new(),
         rating: Default::default(),
         sequence: None,
+        angles: Vec::new(),
     });
     let mut sequence = three();
     sequence.apply(Edit::Lift { id: id(&sequence, "B") }, &media()).unwrap();
@@ -618,4 +619,38 @@ fn a_held_frame_goes_in_at_a_cut_and_lasts_as_long_as_it_is_asked_to() {
         let Content::Media { source_in, .. } = back.content else { panic!() };
         assert_eq!(source_in, frames(999), "{document:?}");
     }
+}
+
+#[test]
+fn a_document_carries_grouped_angles_as_the_angle_shown() {
+    use cutcraft_doc::Angle;
+    let mut library = library();
+    let event = &mut library.events[0];
+    let group =
+        event.group_media(AssetId(2), "Scene", vec![Angle { asset: A, offset: Tick::ZERO }, Angle { asset: A, offset: frames(100) }]).unwrap();
+    assert_eq!(event.media_lengths()[&group], frames(900));
+    assert_eq!(event.played(group, 1).map(|(asset, later)| (asset.id, later)), Some((A, frames(100))));
+    assert_eq!(event.played(A, 7).map(|(asset, later)| (asset.id, later)), Some((A, Tick::ZERO)), "an angle is nothing to plain media");
+    assert!(event.played(group, 2).is_none());
+    let mut sequence = Sequence::new("Angles", Format::default());
+    let node = Node::new("Scene", Content::Media { asset: group, source_in: frames(10) }, frames(48));
+    sequence.apply(Edit::Append { node }, &event.media_lengths()).unwrap();
+    let id = sequence.spine[0].id;
+    sequence.apply(Edit::SetAngle { id, angle: 1, sound: None }, &event.media_lengths()).unwrap();
+    assert_eq!(sequence.apply(Edit::SetAngle { id, angle: 1, sound: None }, &event.media_lengths()), Err(EditError::NothingToDo));
+    assert_eq!(sequence.apply(Edit::SetAngle { id, angle: 500, sound: None }, &event.media_lengths()), Err(EditError::BadValue));
+    for document in [Doc::Fcpxml, Doc::Otio] {
+        let mut report = Report::default();
+        let text = interchange::write(event, &sequence, document, &mut report).unwrap();
+        assert!(report.warnings().any(|entry| entry.message.contains("angle")), "{report:?}");
+        let read = interchange::read(&text, document, "Read", &mut Library::new("Read"), &mut report).unwrap();
+        // What comes back is plain media, from where the angle was playing.
+        let back = &read.sequences[0].spine[0];
+        let Content::Media { asset, source_in } = back.content else { panic!() };
+        let media = read.asset(asset).unwrap();
+        assert_eq!((media.name.as_str(), media.angles.len(), source_in, back.duration), ("take1.mov", 0, frames(110), frames(48)), "{document:?}");
+    }
+    // The library file keeps the group.
+    let read = Library::from_json(&library.to_json().unwrap()).unwrap();
+    assert_eq!(read.events[0].assets.last().unwrap().angles.len(), 2);
 }

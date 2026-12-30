@@ -15,7 +15,7 @@ use craft::ui::shell::app::ShellApp;
 use craft_timeline::Report;
 use cutcraft_doc::interchange::{self, Document as TimelineDocument};
 use cutcraft_doc::{
-    Align, Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Event, Format, Keyframe, Level, Library, Node, NodeId, Rating, Sequence,
+    Align, Angle, Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Event, Format, Keyframe, Level, Library, Node, NodeId, Rating, Sequence,
     SequenceRef, Take, Tick, Tone, Transition, VideoInfo,
 };
 use cutcraft_render::{Delivery, Quality, Renderer};
@@ -41,6 +41,8 @@ pub struct CutCraft {
     find: String,
     /// Whether the shelf leaves out media marked as rejected.
     hide_rejected: bool,
+    /// The media picked on the shelf to group as angles, in the order picked.
+    grouping: Vec<AssetId>,
     /// The keywords being typed for a piece of media, as typed.
     keywords: Option<(AssetId, String)>,
     node: Option<NodeId>,
@@ -378,6 +380,7 @@ impl CutCraft {
             find: String::new(),
             hide_rejected: false,
             keywords: None,
+            grouping: Vec::new(),
             scope: None,
             choosers: Dialogs::new(Wake::none()),
         }
@@ -522,6 +525,7 @@ impl CutCraft {
                 keywords: Vec::new(),
                 rating: Default::default(),
                 sequence: None,
+                angles: Vec::new(),
             });
             Some(id)
         });
@@ -761,6 +765,25 @@ impl CutCraft {
         });
     }
 
+    /// Groups the media picked on the shelf as angles, each from its start, and chooses the group.
+    fn group(&mut self, event: usize) {
+        let angles: Vec<Angle> = self.grouping.iter().map(|asset| Angle { asset: *asset, offset: Tick::ZERO }).collect();
+        let made = self.document.change(|library| {
+            let id = library.take_asset_id();
+            let into = library.events.get_mut(event)?;
+            let name = format!("Angles {}", into.assets.iter().filter(|asset| !asset.angles.is_empty()).count() + 1);
+            into.group_media(id, &name, angles)
+        });
+        match made {
+            Some(id) => {
+                self.asset = Some(id);
+                self.grouping.clear();
+                self.status = "Grouped. Set where each angle starts to line them up; a node on the group chooses its angle in its settings.".into();
+            }
+            None => self.status = "Those could not be grouped: each must be media of this event, and not itself a group.".into(),
+        }
+    }
+
     fn shelf(&mut self, ui: &mut Ui) {
         ui.heading("Shelf");
         if ui.button("New event").clicked() {
@@ -786,6 +809,8 @@ impl CutCraft {
         let library = self.document.library().clone();
         let mut nested: Option<SequenceRef> = None;
         let mut sorted: Option<Sorting> = None;
+        let mut lined_up: Option<(usize, AssetId, usize, Tick)> = None;
+        let mut grouped: Option<usize> = None;
         let mut hidden = 0;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (event_index, event) in library.events.iter().enumerate() {
@@ -808,6 +833,8 @@ impl CutCraft {
                     for asset in &event.assets {
                         let kind = if asset.sequence.is_some() {
                             "▤ in"
+                        } else if !asset.angles.is_empty() {
+                            "◫"
                         } else if asset.video.is_some() {
                             "▶"
                         } else {
@@ -851,6 +878,25 @@ impl CutCraft {
                             } else if !typed.has_focus() && self.keywords.as_ref().is_some_and(|(id, _)| *id == asset.id) {
                                 self.keywords = None;
                             }
+                            if asset.angles.is_empty() {
+                                let pick = ui.add_enabled(!self.grouping.contains(&asset.id), egui::Button::new("+ angle").small());
+                                if pick.on_hover_text("Pick this media as one angle of a group to make below").clicked() {
+                                    self.grouping.push(asset.id);
+                                }
+                            }
+                            // Each angle of a group, with how far into its media the group starts: what lines them up.
+                            for (index, angle) in asset.angles.iter().enumerate() {
+                                let name = event.asset(angle.asset).map_or("?", |media| media.name.as_str());
+                                let room = lengths.get(&angle.asset).map_or(0.0, |length| length.seconds());
+                                let mut offset = angle.offset.seconds();
+                                ui.horizontal(|ui| {
+                                    ui.label(format!("{}. {name} from", index + 1));
+                                    let drag = egui::DragValue::new(&mut offset).range(0.0..=(room - 0.1).max(0.0)).speed(0.02).suffix(" s");
+                                    if ui.add(drag).on_hover_text("How far into this media the group starts").changed() {
+                                        lined_up = Some((event_index, asset.id, index, Tick::from_seconds_f64(offset)));
+                                    }
+                                });
+                            }
                             // The part of the chosen media that Append, Insert and the rest put in the sequence.
                             let whole = lengths.get(&asset.id).copied().unwrap_or(asset.duration);
                             let (from, to) = self.marked.get(&asset.id).copied().unwrap_or_else(|| unmarked(asset, whole));
@@ -870,6 +916,19 @@ impl CutCraft {
                             });
                         }
                     }
+                    let picked: Vec<&Asset> = self.grouping.iter().filter_map(|id| event.asset(*id)).collect();
+                    if !picked.is_empty() && self.at.event == event_index {
+                        let names: Vec<&str> = picked.iter().map(|asset| asset.name.as_str()).collect();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!("Angles: {}", names.join(", ")));
+                            if ui.small_button("Group").on_hover_text("Make media of these as angles of one moment").clicked() {
+                                grouped = Some(event_index);
+                            }
+                            if ui.small_button("Clear").clicked() {
+                                self.grouping.clear();
+                            }
+                        });
+                    }
                     if ui.small_button("New sequence").clicked() {
                         self.document.change(|library| {
                             if let Some(event) = library.events.get_mut(event_index) {
@@ -886,6 +945,18 @@ impl CutCraft {
         });
         if let Some(at) = nested {
             self.nest(at);
+        }
+        if let Some((event, id, angle, offset)) = lined_up {
+            self.document.change(|library| {
+                let angle =
+                    library.events.get_mut(event).and_then(|event| event.assets.iter_mut().find(|asset| asset.id == id)?.angles.get_mut(angle));
+                if let Some(angle) = angle {
+                    angle.offset = offset;
+                }
+            });
+        }
+        if let Some(event) = grouped {
+            self.group(event);
         }
         if let Some((event, id, rating, keywords)) = sorted {
             self.document.change(|library| {
@@ -1090,6 +1161,37 @@ impl CutCraft {
                 .changed()
             {
                 self.edit(Edit::SetSpeed { id, speed });
+            }
+            // Grouped angles: which one the node shows, and which it sounds.
+            let angles: Vec<String> = {
+                let event = self.document.library().events.get(self.at.event);
+                let group = match &node.content {
+                    Content::Media { asset, .. } => event.and_then(|event| event.asset(*asset)),
+                    _ => None,
+                };
+                let name = |angle: &Angle| event.and_then(|event| event.asset(angle.asset)).map_or("?".to_string(), |media| media.name.clone());
+                group.map(|group| group.angles.iter().map(name).collect()).unwrap_or_default()
+            };
+            if !angles.is_empty() {
+                let (mut angle, mut sound) = (node.angle, node.sound_angle);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Angle");
+                    for (index, name) in angles.iter().enumerate() {
+                        ui.selectable_value(&mut angle, index, format!("{}. {name}", index + 1));
+                    }
+                });
+                let heard = |sound: Option<usize>| match sound {
+                    None => "the angle shown".to_string(),
+                    Some(index) => format!("{}. {}", index + 1, angles.get(index).map_or("?", String::as_str)),
+                };
+                egui::ComboBox::from_id_salt("cutcraft sound angle").selected_text(format!("Sound of {}", heard(sound))).show_ui(ui, |ui| {
+                    for choice in std::iter::once(None).chain((0..angles.len()).map(Some)) {
+                        ui.selectable_value(&mut sound, choice, heard(choice));
+                    }
+                });
+                if (angle, sound) != (node.angle, node.sound_angle) {
+                    self.edit(Edit::SetAngle { id, angle, sound });
+                }
             }
             let mut backwards = node.backwards;
             if ui.checkbox(&mut backwards, "Backwards").on_hover_text("Plays the same media from its end to its start, picture and sound").changed() {
@@ -1748,6 +1850,7 @@ mod tests {
                     keywords: vec![keyword.into()],
                     rating,
                     sequence: None,
+                    angles: Vec::new(),
                 });
             }
         });
@@ -1764,6 +1867,47 @@ mod tests {
         assert_eq!(listed(&mut app), [true, false]);
         // What is left out is counted, so nobody thinks it has gone.
         assert!(written(&mut app, &context).iter().any(|(_, text)| text.contains("1 not listed")));
+    }
+
+    #[test]
+    fn media_picked_on_the_shelf_is_grouped_as_angles_and_lined_up_there() {
+        let mut app = CutCraft::open(None);
+        app.document.change(|library| {
+            for name in ["Wide", "Close"] {
+                let id = library.take_asset_id();
+                library.events[0].assets.push(Asset {
+                    id,
+                    name: name.into(),
+                    path: None,
+                    duration: Tick::from_seconds_f64(4.0),
+                    video: Some(VideoInfo { width: 64, height: 36, rate: Format::default().rate }),
+                    audio: None,
+                    keywords: Vec::new(),
+                    rating: Rating::Unrated,
+                    sequence: None,
+                    angles: Vec::new(),
+                });
+            }
+        });
+        let context = egui::Context::default();
+        let picked: Vec<AssetId> = app.document.library().events[0].assets.iter().map(|asset| asset.id).collect();
+        app.grouping = picked.clone();
+        let has = |app: &mut CutCraft, word: &str| written(app, &context).iter().any(|(_, text)| text.contains(word));
+        assert!(has(&mut app, "Angles: Wide, Close"), "what is picked is listed before it is grouped");
+        app.group(0);
+        let group = app.document.library().events[0].assets.last().unwrap().clone();
+        assert_eq!(group.angles.iter().map(|angle| angle.asset).collect::<Vec<_>>(), picked);
+        assert!(app.grouping.is_empty() && app.asset == Some(group.id), "{}", app.status);
+        // The group is chosen, so its angles are listed with where each starts.
+        assert!(has(&mut app, "1. Wide from") && has(&mut app, "2. Close from"));
+        // One step back, and there is no group.
+        app.document.undo();
+        assert!(app.document.library().events[0].assets.iter().all(|asset| asset.angles.is_empty()));
+        // A group is not an angle of another.
+        app.document.redo();
+        app.grouping = vec![group.id];
+        app.group(0);
+        assert!(app.status.contains("could not be grouped"), "{}", app.status);
     }
 
     /// The window without a screen: it shows the sequence's nodes, and a selected node's settings, inside the window.
@@ -2083,6 +2227,7 @@ mod tests {
                 keywords: Vec::new(),
                 rating: Default::default(),
                 sequence: None,
+                angles: Vec::new(),
             });
             id
         });

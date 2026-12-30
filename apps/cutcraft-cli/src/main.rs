@@ -63,6 +63,21 @@ enum Command {
         #[arg(long)]
         keywords: Option<String>,
     },
+    /// Group media as angles of one moment, such as several cameras' takes of it, and print the group's number. A
+    /// node on the group shows one angle and can be switched to another with the `setAngle` edit.
+    Group {
+        library: PathBuf,
+        name: String,
+        /// The numbers of the media to group, as `info` prints them.
+        #[arg(required = true)]
+        media: Vec<u64>,
+        /// How many seconds into each piece of media the group starts, in the same order, with commas between:
+        /// what lines them up. All 0 when left out.
+        #[arg(long)]
+        offsets: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        event: usize,
+    },
     /// Make a sequence usable as media in the other sequences of its event, and print the media's number.
     Nest {
         library: PathBuf,
@@ -199,6 +214,23 @@ fn print_report(report: &Report) {
     }
 }
 
+/// Groups media of an event as angles, each starting `offsets` seconds into its media (0 where none is given).
+fn group(library: &mut Library, event: usize, name: &str, media: &[u64], offsets: &[f64]) -> Result<cutcraft_doc::AssetId, String> {
+    if offsets.len() > media.len() || offsets.iter().any(|offset| !offset.is_finite() || *offset < 0.0) {
+        return Err("give one offset for each piece of media at most, each 0 seconds or more".into());
+    }
+    let angles = media.iter().enumerate().map(|(index, media)| cutcraft_doc::Angle {
+        asset: cutcraft_doc::AssetId(*media),
+        offset: cutcraft_doc::Tick::from_seconds_f64(offsets.get(index).copied().unwrap_or(0.0)),
+    });
+    let angles: Vec<_> = angles.collect();
+    let id = library.take_asset_id();
+    let Some(into) = library.events.get_mut(event) else { return Err(format!("the library has no event {event}")) };
+    into.group_media(id, name, angles).ok_or_else(|| {
+        "the media could not be grouped: each must be media of the event that is not itself a group, and all must have a moment in common".to_string()
+    })
+}
+
 /// Marks media of `event` as the words say, and says how it is marked now.
 fn sort(event: &mut Event, media: u64, rating: Option<&str>, keywords: Option<&str>) -> Result<String, String> {
     let rating = match rating {
@@ -290,6 +322,7 @@ fn examples() -> Vec<Edit> {
         Edit::SetColour { id, colour: cutcraft_doc::Colour { exposure: 0.5, contrast: 1.1, saturation: 0.9, warmth: 0.2 } },
         Edit::SetSpeed { id, speed: 2.0 },
         Edit::SetBackwards { id, backwards: true },
+        Edit::SetAngle { id, angle: 1, sound: Some(0) },
         Edit::SetKeyframe { id, keyframe: cutcraft_doc::Keyframe { offset: Tick::ZERO, placement: Default::default(), opacity: 1.0 } },
         Edit::RemoveKeyframe { id, offset: Tick::ZERO },
         Edit::SetSmooth { id, smooth: true },
@@ -378,6 +411,19 @@ fn run(cli: Cli) -> Result<(), String> {
             println!("{}", sort(into, media, rating.as_deref(), keywords.as_deref())?);
             write(&library, &loaded)
         }
+        Command::Group { library, name, media, offsets, event } => {
+            let mut loaded = read(&library)?;
+            let offsets = match offsets {
+                None => Vec::new(),
+                Some(text) => text
+                    .split(',')
+                    .map(|part| part.trim().parse::<f64>().map_err(|_| format!("\"{part}\" is not a number of seconds")))
+                    .collect::<Result<_, _>>()?,
+            };
+            let id = group(&mut loaded, event, &name, &media, &offsets)?;
+            println!("media {}", id.0);
+            write(&library, &loaded)
+        }
         Command::Nest { library, sequence, event } => {
             let mut loaded = read(&library)?;
             let id = loaded.take_asset_id();
@@ -429,6 +475,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 keywords: Vec::new(),
                 rating: Default::default(),
                 sequence: None,
+                angles: Vec::new(),
             });
             println!("media {}", id.0);
             write(&library, &loaded)

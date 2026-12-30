@@ -21,7 +21,7 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Sequence | Markers on nodes | Done: added at the playhead (M), shown in the timeline, named, listed and removed in the inspector |
 | Sequence | A sequence used as media inside another of its event | Done: picture and sound, following the changes made inside. It is named by its place in the event, and timeline documents carry it as media without a file |
 | Sequence | Alternate takes in one node | Done: a node keeps other media or titles as takes and shows the one chosen, keeping its place and settings. Timeline documents keep only the take shown, with a note |
-| Sequence | Grouped camera angles | Not started |
+| Sequence | Media grouped as angles of one moment, and a node switched between them | Done: media of an event is grouped, each angle lined up by where the group starts in it; a node on the group shows one angle and sounds that one or another, and is cut and switched like any node. Grouped on the shelf, from the command line (`group`) and by an agent. Angles are lined up by hand as numbers, not by their sound or timecode, and are not shown side by side to switch between while playing. Timeline documents carry the angle shown, as plain media, with a note |
 | Sequence | Secondary rows of attached nodes that ripple among themselves | Not started |
 | Playback | The frame at the playhead, from H.264, HEVC and ProRes in MP4 and QuickTime files | Built: rendered on the interface thread at the preview's size |
 | Playback | Play and pause | Built. Frames are made off the window's thread, and a frame that comes too late is skipped; no frame cache yet (`craft-timeline`'s clock and frame server) |
@@ -60,4 +60,4 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Interface | Menus, docking | Not started |
 | Interface | Translation, screen-reader names for the sequence view | Not started |
 | Automation | Every edit as JSON from the command line | Built |
-| Automation | MCP entry point confined to read and write roots | Built: `cutcraft-cli mcp` serves thirteen tools over standard input and output: make and read libraries, add and sort media, add sequences, every edit, a frame as a picture, movies and timeline documents. It works on library files, not on an open window. Tried by hand with a few requests, and by its trial; not yet with an agent |
+| Automation | MCP entry point confined to read and write roots | Built: `cutcraft-cli mcp` serves fourteen tools over standard input and output: make and read libraries, add, sort and group media, add sequences, every edit, a frame as a picture, movies and timeline documents. It works on library files, not on an open window. Tried by hand with a few requests, and by its trial; not yet with an agent |

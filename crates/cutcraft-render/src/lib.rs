@@ -270,6 +270,12 @@ impl Renderer {
                         frame.notes.push(format!("\"{}\" uses media the event does not have", node.name));
                         continue;
                     };
+                    // Grouped angles show the media of the angle the node is set to.
+                    let Some((asset, later)) = event.played(asset.id, node.angle) else {
+                        frame.notes.push(format!("\"{}\" is set to angle {}, which \"{}\" does not have", node.name, node.angle + 1, asset.name));
+                        continue;
+                    };
+                    let source_in = &(*source_in + later);
                     if asset.video.is_none() {
                         continue;
                     }
@@ -332,6 +338,13 @@ impl Renderer {
                 continue;
             }
             let Some(asset) = event.asset(*asset) else { continue };
+            // Grouped angles sound the media of the angle the node is set to hear, or else of the one it shows.
+            let heard = node.sound_angle.unwrap_or(node.angle);
+            let Some((asset, later)) = event.played(asset.id, heard) else {
+                mix.notes.push(format!("\"{}\" is set to angle {}, which \"{}\" does not have", node.name, heard + 1, asset.name));
+                continue;
+            };
+            let source_in = &(*source_in + later);
             if asset.audio.is_none() {
                 continue;
             }

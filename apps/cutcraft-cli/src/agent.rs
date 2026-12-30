@@ -118,6 +118,7 @@ impl Agent {
                     keywords: Vec::new(),
                     rating: Default::default(),
                     sequence: None,
+                    angles: Vec::new(),
                 });
                 self.keep(args, &library)?;
                 text(format!("media {} ({:.2} s)", id.0, duration.seconds()))
@@ -128,6 +129,20 @@ impl Agent {
                 let said = super::sort(event_mut(&mut library, args)?, media, args["rating"].as_str(), args["keywords"].as_str())?;
                 self.keep(args, &library)?;
                 text(format!("media {media}: {said}"))
+            }
+            "group_media" => {
+                let (_, mut library) = self.library(args)?;
+                let numbers = |key: &str| args[key].as_array().map(|list| list.iter().map(Value::as_f64).collect::<Option<Vec<f64>>>());
+                let Some(Some(media)) = numbers("media") else { return Err("`media` must be a list of media numbers".into()) };
+                let offsets = match numbers("offsets") {
+                    None => Vec::new(),
+                    Some(Some(offsets)) => offsets,
+                    Some(None) => return Err("`offsets` must be a list of numbers of seconds".into()),
+                };
+                let media: Vec<u64> = media.into_iter().map(|number| number as u64).collect();
+                let id = super::group(&mut library, index(args, "event")?, args["name"].as_str().unwrap_or("Angles"), &media, &offsets)?;
+                self.keep(args, &library)?;
+                text(format!("media {}", id.0))
             }
             "sequence_as_media" => {
                 let (_, mut library) = self.library(args)?;
@@ -335,6 +350,23 @@ impl Tools for Agent {
                 Effect::Files,
             ),
             tool(
+                "group_media",
+                "Group media as angles",
+                "Group media as angles of one moment, such as several cameras' takes of it. A node on the group shows one angle, and the \
+                 `setAngle` edit switches it. Replies with the group's media number.",
+                object(
+                    json!({
+                        "library": library(),
+                        "name": string("The group's name"),
+                        "media": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 1, "description": "The media numbers to group, from `library_info`"},
+                        "offsets": {"type": "array", "items": {"type": "number", "minimum": 0}, "description": "How many seconds into each piece of media the group starts, in the same order: what lines them up. 0 for those left out"},
+                        "event": place("event"),
+                    }),
+                    &["library", "media"],
+                ),
+                Effect::Files,
+            ),
+            tool(
                 "sequence_as_media",
                 "Sequence as media",
                 "Make a sequence usable as media in the other sequences of its event. Replies with the media's number.",
@@ -496,6 +528,7 @@ mod tests {
             keywords: Vec::new(),
             rating: Default::default(),
             sequence: None,
+            angles: Vec::new(),
         });
         super::super::write(Path::new(library), &named).unwrap();
         let (failed, text, _) = call("frame", json!({"library": library}));
@@ -507,6 +540,11 @@ mod tests {
         assert!(call("sort_media", json!({"library": library, "media": id.0, "rating": "splendid"})).0);
         assert!(call("sort_media", json!({"library": library, "media": 999, "rating": "favourite"})).0);
         assert!(call("sort_media", json!({"library": library, "media": id.0})).0);
+        // Media is grouped as angles by its numbers; a group of media there is not is refused.
+        let (failed, text, _) = call("group_media", json!({"library": library, "name": "Scene", "media": [id.0, id.0], "offsets": [0, 0.5]}));
+        assert!(!failed && text.starts_with("media "), "{text}");
+        assert!(call("group_media", json!({"library": library, "media": [999]})).0);
+        assert!(call("group_media", json!({"library": library, "media": [id.0], "offsets": [30]})).0, "past the media's end");
         let kept = &super::super::read(Path::new(library)).unwrap().events[0].assets[0];
         assert_eq!((kept.rating, kept.keywords.len()), (cutcraft_doc::Rating::Rejected, 2));
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1, "nothing was written outside");

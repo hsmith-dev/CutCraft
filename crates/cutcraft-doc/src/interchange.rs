@@ -222,10 +222,23 @@ pub fn to_tracks(event: &Event, sequence: &Sequence, report: &mut Report) -> (Pr
                 let clip = track_item(&mut project, item, TrackKind::Video, node, placed.start, None);
                 place(&mut project, &mut video, TrackKind::Video, lane_up, clip);
             }
-            Content::Media { asset, .. } => {
+            Content::Media { asset, source_in } => {
                 let Some(asset) = event.asset(*asset) else {
                     report.warn(format!("\"{}\" uses media the event does not have and was left out", node.name));
                     continue;
+                };
+                // Grouped angles go out as the media of the angle shown, from where the group lines it up.
+                let shown;
+                let (asset, node) = if asset.angles.is_empty() {
+                    (asset, node)
+                } else {
+                    let Some((angle, later)) = event.played(asset.id, node.angle) else {
+                        report.warn(format!("\"{}\" is set to an angle its media does not have and was left out", node.name));
+                        continue;
+                    };
+                    report.warn(format!("\"{}\" keeps only the angle it shows, as \"{}\"", node.name, angle.name));
+                    shown = Node { content: Content::Media { asset: angle.id, source_in: *source_in + later }, ..node.clone() };
+                    (angle, &shown)
                 };
                 let item = *items.entry(asset.id).or_insert_with(|| {
                     let info = MediaInfo {
@@ -412,6 +425,7 @@ pub fn from_tracks(imported: &Imported, name: &str, library: &mut Library, repor
             keywords: Vec::new(),
             rating: Default::default(),
             sequence: None,
+            angles: Vec::new(),
         });
     }
     let unbounded = MediaLengths::new();

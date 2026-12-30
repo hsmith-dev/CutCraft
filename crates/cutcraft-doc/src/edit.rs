@@ -127,6 +127,14 @@ pub enum Edit {
         id: NodeId,
         smooth: bool,
     },
+    /// Which angle of grouped media a node shows, counted from 0, and which it sounds: the same one when `sound`
+    /// is left out.
+    SetAngle {
+        id: NodeId,
+        angle: usize,
+        #[serde(default)]
+        sound: Option<usize>,
+    },
     /// Whether a node plays its media backwards: the same media in the same time, from its end to its start.
     SetBackwards {
         id: NodeId,
@@ -837,6 +845,20 @@ impl Sequence {
                 if node.levels.len() == before {
                     return Err(EditError::NothingToDo);
                 }
+            }
+            Edit::SetAngle { id, angle, sound } => {
+                // How many angles the media has is the event's to say: what draws the node says if there is no such one.
+                if angle > 63 || sound.is_some_and(|sound| sound > 63) {
+                    return Err(EditError::BadValue);
+                }
+                let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;
+                if !matches!(node.content, Content::Media { .. }) {
+                    return Err(EditError::NotMedia);
+                }
+                if (node.angle, node.sound_angle) == (angle, sound) {
+                    return Err(EditError::NothingToDo);
+                }
+                (node.angle, node.sound_angle) = (angle, sound);
             }
             Edit::SetBackwards { id, backwards } => {
                 let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;

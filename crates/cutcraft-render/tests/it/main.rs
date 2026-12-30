@@ -43,6 +43,7 @@ fn a_frame_says_what_it_could_not_show() {
         keywords: Vec::new(),
         rating: Default::default(),
         sequence: None,
+        angles: Vec::new(),
     });
     let mut cut = sequence(320, 180);
     let second = Tick::from_seconds_f64(1.0);
@@ -72,6 +73,7 @@ fn with_movie() -> (Event, Sequence) {
         keywords: Vec::new(),
         rating: Default::default(),
         sequence: None,
+        angles: Vec::new(),
     });
     let mut cut = sequence(320, 180);
     let media: MediaLengths = [(AssetId(1), facts.duration)].into_iter().collect();
@@ -663,4 +665,70 @@ fn a_held_frame_stays_as_it_is_and_makes_no_sound() {
     let loud = |renderer: &mut Renderer, from: u64| loudness(&renderer.mix(&event, &cut, from, 12_000).left);
     assert!(loud(&mut renderer, 0) > 0.0 && loud(&mut renderer, rate * 3) > 0.0);
     assert_eq!(loud(&mut renderer, rate), 0.0);
+}
+
+#[test]
+fn grouped_angles_show_and_sound_the_angle_a_node_is_set_to() {
+    use cutcraft_doc::Angle;
+    // The movie's letters are on the left for its first second and on the right after it; here it is silent media,
+    // and the tone is media with sound alone.
+    let (mut event, _) = with_movie();
+    let tone = made::tone();
+    let (sample_rate, channels) = probe(&tone).unwrap().sound.unwrap();
+    event.assets.push(Asset {
+        id: AssetId(2),
+        name: "tone".into(),
+        path: Some(tone.display().to_string()),
+        duration: probe(&tone).unwrap().duration,
+        video: None,
+        audio: Some(AudioInfo { sample_rate, channels }),
+        keywords: Vec::new(),
+        rating: Default::default(),
+        sequence: None,
+        angles: Vec::new(),
+    });
+    let second = Tick::from_seconds_f64(1.0);
+    let (movie, sound) = (AssetId(1), AssetId(2));
+    // Nothing to group, media there is not, and media with no moment in common make no group.
+    assert_eq!(event.group_media(AssetId(9), "None", Vec::new()), None);
+    assert_eq!(event.group_media(AssetId(9), "Missing", vec![Angle { asset: AssetId(7), offset: Tick::ZERO }]), None);
+    assert_eq!(event.group_media(AssetId(9), "Past", vec![Angle { asset: movie, offset: second + second + second }]), None);
+    // The same movie from its start and from a second in, and the tone.
+    let angles = vec![Angle { asset: movie, offset: Tick::ZERO }, Angle { asset: movie, offset: second }, Angle { asset: sound, offset: Tick::ZERO }];
+    let group = event.group_media(AssetId(3), "Scene", angles).unwrap();
+    assert_eq!(event.group_media(AssetId(9), "Of a group", vec![Angle { asset: group, offset: Tick::ZERO }]), None);
+    let lengths = event.media_lengths();
+    assert!(lengths[&group] < lengths[&movie] && lengths[&group] > Tick::ZERO, "as long as all its angles have media");
+
+    let mut cut = sequence(320, 180);
+    cut.apply(
+        Edit::Append { node: Node::new("Scene", Content::Media { asset: group, source_in: Tick::ZERO }, Tick::from_seconds_f64(0.75)) },
+        &lengths,
+    )
+    .unwrap();
+    let id = cut.spine[0].id;
+    cut.apply(Edit::Trim { id, edge: cutcraft_doc::Edge::End, delta: second + second + second }, &lengths).unwrap();
+    assert!(cut.duration() <= lengths[&group] && cut.duration() > Tick::from_seconds_f64(0.75), "a node on the group trims no longer than the group");
+    let at = Tick::from_seconds_f64(0.5);
+    let mut renderer = Renderer::new();
+    let mut seen_and_heard = |cut: &Sequence| {
+        let (frame, mix) = (renderer.frame(&event, cut, at), renderer.mix(&event, cut, 0, 12_000));
+        (halves(&frame), loudness(&mix.left), frame.notes.len() + mix.notes.len())
+    };
+    let ((left, right), loud, notes) = seen_and_heard(&cut);
+    assert!(left > right && loud == 0.0 && notes == 0, "the first angle: the movie's start, which is silent: {left}, {right}, {loud}");
+    let set = |cut: &mut Sequence, angle: usize, sound: Option<usize>| cut.apply(Edit::SetAngle { id, angle, sound }, &lengths).unwrap();
+    set(&mut cut, 1, None);
+    let ((left, right), loud, notes) = seen_and_heard(&cut);
+    assert!(right > left && loud == 0.0 && notes == 0, "the second: the movie a second in: {left}, {right}");
+    set(&mut cut, 1, Some(2));
+    let ((left, right), loud, notes) = seen_and_heard(&cut);
+    assert!(right > left && loud > 0.0 && notes == 0, "the same picture, with the third angle's sound");
+    set(&mut cut, 2, None);
+    let ((left, right), loud, notes) = seen_and_heard(&cut);
+    assert!(left + right == 0 && loud > 0.0 && notes == 0, "the third has sound and no picture");
+    // An angle the group does not have shows nothing, and that is said.
+    set(&mut cut, 5, None);
+    let ((left, right), loud, notes) = seen_and_heard(&cut);
+    assert!(left + right == 0 && loud == 0.0 && notes == 2);
 }

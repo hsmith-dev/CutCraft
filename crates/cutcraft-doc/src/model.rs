@@ -58,10 +58,23 @@ pub struct Asset {
     pub keywords: Vec<String>,
     #[serde(default)]
     pub rating: Rating,
+    /// The media this media is a group of: several cameras' or recorders' media of one moment, lined up. A node
+    /// on it shows one of them and can be switched to another. Such media has no file of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub angles: Vec<Angle>,
     /// The sequence of the same event, by its place among them, that this media is: a sequence used inside
     /// another. Such media has no file, and is as long as the sequence is.
     #[serde(default)]
     pub sequence: Option<usize>,
+}
+
+/// One of the pieces of media grouped as angles of one moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Angle {
+    pub asset: AssetId,
+    /// How far into this media the group starts: what lines it up with the others.
+    pub offset: Tick,
 }
 
 impl Asset {
@@ -417,6 +430,12 @@ pub struct Node {
     /// Between keyframes the picture starts gently and stops gently, where otherwise it moves evenly.
     #[serde(default)]
     pub smooth: bool,
+    /// Which angle of grouped media the node shows, counted from 0. Nothing to media that is not a group.
+    #[serde(default)]
+    pub angle: usize,
+    /// Which angle the node sounds, when it is not the one it shows.
+    #[serde(default)]
+    pub sound_angle: Option<usize>,
     /// The node shows one frame of its media, the one at `source_in`, for as long as it lasts, and is silent.
     #[serde(default)]
     pub held: bool,
@@ -549,6 +568,8 @@ impl Node {
             smooth: false,
             backwards: false,
             held: false,
+            angle: 0,
+            sound_angle: None,
             tone: Tone::default(),
             levels: Vec::new(),
             takes: Vec::new(),
@@ -814,7 +835,54 @@ impl Event {
     /// How long each piece of media is. A sequence used as media is as long as it is now.
     pub fn media_lengths(&self) -> std::collections::BTreeMap<AssetId, Tick> {
         let length = |asset: &Asset| asset.sequence.and_then(|index| self.sequences.get(index)).map_or(asset.duration, Sequence::duration);
-        self.assets.iter().map(|asset| (asset.id, length(asset))).collect()
+        let own: std::collections::BTreeMap<AssetId, Tick> = self.assets.iter().map(|asset| (asset.id, length(asset))).collect();
+        // Grouped angles last for as long as every one of them has media.
+        let grouped = |asset: &Asset| {
+            let ends = asset.angles.iter().map(|angle| own.get(&angle.asset).map_or(Tick::ZERO, |length| *length - angle.offset));
+            ends.min().map_or(own[&asset.id], |shortest| shortest.max(Tick::ZERO))
+        };
+        self.assets.iter().map(|asset| (asset.id, grouped(asset))).collect()
+    }
+
+    /// Media that is `angles` grouped: each a piece of this event's media, lined up by its offset. `None` if there
+    /// are none, one of them is missing or is itself a group, or they have no moment in common.
+    pub fn group_media(&mut self, id: AssetId, name: &str, angles: Vec<Angle>) -> Option<AssetId> {
+        let lengths = self.media_lengths();
+        let mut shortest: Option<Tick> = None;
+        for angle in &angles {
+            let asset = self.asset(angle.asset).filter(|asset| asset.angles.is_empty())?;
+            let left = lengths.get(&asset.id).copied()? - angle.offset;
+            if angle.offset < Tick::ZERO || left <= Tick::ZERO {
+                return None;
+            }
+            shortest = Some(shortest.map_or(left, |shortest| shortest.min(left)));
+        }
+        let members = || angles.iter().filter_map(|angle| self.asset(angle.asset));
+        let (video, audio) = (members().find_map(|asset| asset.video), members().find_map(|asset| asset.audio));
+        self.assets.push(Asset {
+            id,
+            name: name.to_string(),
+            path: None,
+            duration: shortest?,
+            video,
+            audio,
+            keywords: Vec::new(),
+            rating: Rating::default(),
+            sequence: None,
+            angles,
+        });
+        Some(id)
+    }
+
+    /// The media a node on `asset` plays when it is set to `angle`, and how much later in it than in `asset`.
+    /// Media that is not a group is itself, whatever the angle. `None` for media or an angle there is not.
+    pub fn played(&self, asset: AssetId, angle: usize) -> Option<(&Asset, Tick)> {
+        let asset = self.asset(asset)?;
+        if asset.angles.is_empty() {
+            return Some((asset, Tick::ZERO));
+        }
+        let angle = asset.angles.get(angle)?;
+        Some((self.asset(angle.asset)?, angle.offset))
     }
 
     /// Marks media while sorting it: a rating, keywords, or both. `false` if the event has no such media.
@@ -844,6 +912,7 @@ impl Event {
             keywords: Vec::new(),
             rating: Rating::default(),
             sequence: Some(index),
+            angles: Vec::new(),
         });
         Some(id)
     }
