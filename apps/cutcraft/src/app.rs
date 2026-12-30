@@ -1263,6 +1263,65 @@ impl CutCraft {
         if ui.text_edit_singleline(&mut name).changed() {
             self.edit(Edit::Rename { id, name });
         }
+        // Grouped angles: which one the node shows, and which it sounds.
+        let angles: Vec<String> = {
+            let event = self.document.library().events.get(self.at.event);
+            let group = match &node.content {
+                Content::Media { asset, .. } => event.and_then(|event| event.asset(*asset)),
+                _ => None,
+            };
+            let name = |angle: &Angle| event.and_then(|event| event.asset(angle.asset)).map_or("?".to_string(), |media| media.name.clone());
+            group.map(|group| group.angles.iter().map(name).collect()).unwrap_or_default()
+        };
+        // What each angle shows at the playhead, to the second: the file to read it from and the time in it.
+        let views: Vec<Option<(String, Tick)>> = {
+            let library = self.document.library();
+            let (event, sequence) = (library.events.get(self.at.event), library.sequence(self.at));
+            let start = sequence.and_then(|sequence| sequence.placed().into_iter().find(|placed| placed.node.id == id).map(|placed| placed.start));
+            let frame = sequence.map_or(Tick::ZERO, |sequence| sequence.format.rate.frame_duration());
+            let view = |index: usize| {
+                let (Content::Media { asset, source_in }, Some(start)) = (&node.content, start) else { return None };
+                let (media, later) = event?.played(*asset, index)?;
+                let played = (self.playhead - start).clamp(Tick::ZERO, node.duration);
+                media.video?;
+                Some((media.path.clone()?, *source_in + later + node.media_at(played, frame)))
+            };
+            (0..angles.len()).map(view).collect()
+        };
+        if !angles.is_empty() {
+            let (mut angle, mut sound) = (node.angle, node.sound_angle);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Angle");
+                for (index, name) in angles.iter().enumerate() {
+                    let label = format!("{}. {name}", index + 1);
+                    // Side by side, each angle as it is at the playhead, once its picture has been read.
+                    let picture = views.get(index).cloned().flatten().and_then(|(path, at)| self.glances.picture(&path, at, ui.ctx()));
+                    let chosen = match picture {
+                        Some(picture) => {
+                            let size = picture.size_vec2() * (54.0 / picture.size_vec2().y.max(1.0));
+                            let image = egui::Image::new((picture.id(), size));
+                            ui.add(egui::Button::image_and_text(image, label).selected(angle == index)).clicked()
+                        }
+                        None => ui.selectable_label(angle == index, label).clicked(),
+                    };
+                    if chosen {
+                        angle = index;
+                    }
+                }
+            });
+            let heard = |sound: Option<usize>| match sound {
+                None => "the angle shown".to_string(),
+                Some(index) => format!("{}. {}", index + 1, angles.get(index).map_or("?", String::as_str)),
+            };
+            egui::ComboBox::from_id_salt("cutcraft sound angle").selected_text(format!("Sound of {}", heard(sound))).show_ui(ui, |ui| {
+                for choice in std::iter::once(None).chain((0..angles.len()).map(Some)) {
+                    ui.selectable_value(&mut sound, choice, heard(choice));
+                }
+            });
+            if (angle, sound) != (node.angle, node.sound_angle) {
+                self.edit(Edit::SetAngle { id, angle, sound });
+            }
+        }
         if let Content::Title { text } = &node.content {
             let mut text = text.clone();
             ui.label("Text");
@@ -1577,37 +1636,6 @@ impl CutCraft {
                 .changed()
             {
                 self.edit(Edit::SetSpeed { id, speed });
-            }
-            // Grouped angles: which one the node shows, and which it sounds.
-            let angles: Vec<String> = {
-                let event = self.document.library().events.get(self.at.event);
-                let group = match &node.content {
-                    Content::Media { asset, .. } => event.and_then(|event| event.asset(*asset)),
-                    _ => None,
-                };
-                let name = |angle: &Angle| event.and_then(|event| event.asset(angle.asset)).map_or("?".to_string(), |media| media.name.clone());
-                group.map(|group| group.angles.iter().map(name).collect()).unwrap_or_default()
-            };
-            if !angles.is_empty() {
-                let (mut angle, mut sound) = (node.angle, node.sound_angle);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Angle");
-                    for (index, name) in angles.iter().enumerate() {
-                        ui.selectable_value(&mut angle, index, format!("{}. {name}", index + 1));
-                    }
-                });
-                let heard = |sound: Option<usize>| match sound {
-                    None => "the angle shown".to_string(),
-                    Some(index) => format!("{}. {}", index + 1, angles.get(index).map_or("?", String::as_str)),
-                };
-                egui::ComboBox::from_id_salt("cutcraft sound angle").selected_text(format!("Sound of {}", heard(sound))).show_ui(ui, |ui| {
-                    for choice in std::iter::once(None).chain((0..angles.len()).map(Some)) {
-                        ui.selectable_value(&mut sound, choice, heard(choice));
-                    }
-                });
-                if (angle, sound) != (node.angle, node.sound_angle) {
-                    self.edit(Edit::SetAngle { id, angle, sound });
-                }
             }
             let mut backwards = node.backwards;
             if ui.checkbox(&mut backwards, "Backwards").on_hover_text("Plays the same media from its end to its start, picture and sound").changed() {
@@ -2683,6 +2711,36 @@ mod tests {
         app.running = true;
         frame(&mut app, &context, Vec::new());
         assert_eq!(app.skim, None);
+    }
+
+    /// A node on grouped media shows each angle's picture at the playhead in its settings, and a click on one
+    /// switches the node to it.
+    #[test]
+    fn the_angles_of_a_node_are_shown_side_by_side_and_one_is_chosen_by_a_click() {
+        let mut app = CutCraft::open(None);
+        let context = egui::Context::default();
+        app.add_media_at(&made::movie().display().to_string());
+        let movie = app.document.library().events[0].assets[0].clone();
+        // The same movie twice, the second from a second in: two angles that show different moments.
+        let second = Tick::from_seconds_f64(1.0);
+        let group = app.document.change(|library| {
+            let id = library.take_asset_id();
+            let angles = vec![Angle { asset: movie.id, offset: Tick::ZERO }, Angle { asset: movie.id, offset: second }];
+            library.events[0].group_media(id, "Scene", angles)
+        });
+        let node = Node::new("Scene", Content::Media { asset: group.unwrap(), source_in: Tick::ZERO }, second / 2);
+        app.edit(Edit::Append { node });
+        app.node = app.sequence().map(|sequence| sequence.spine[0].id);
+        let waited = std::time::Instant::now();
+        // The node's own small picture in the sequence view, and the second angle's.
+        while app.glances.ready().1 < 2 {
+            assert!(waited.elapsed() < std::time::Duration::from_secs(60), "they never came: {:?}", app.glances.ready());
+            frame(&mut app, &context, Vec::new());
+            std::thread::yield_now();
+        }
+        let at = name_at(&mut app, &context, &format!("2. {}", movie.name));
+        drag(&mut app, &context, at, at);
+        assert_eq!(app.sequence().unwrap().spine[0].angle, 1, "{}", app.status);
     }
 
     /// A proxy of a movie is written in the background, becomes the media's, and is what the preview then asks for
