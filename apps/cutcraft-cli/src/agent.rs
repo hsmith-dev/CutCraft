@@ -154,6 +154,18 @@ impl Agent {
                 self.keep(args, &library)?;
                 text(said)
             }
+            "find_media" => {
+                let (_, mut library) = self.library(args)?;
+                let (keep, forget) = (args["keep"] == true, args["forget"] == true);
+                if keep && forget {
+                    return Err("give `keep` or `forget`, not both".into());
+                }
+                let said = super::find(event_mut(&mut library, args)?, args["words"].as_str().unwrap_or(""), keep, forget)?;
+                if keep || forget {
+                    self.keep(args, &library)?;
+                }
+                text(said)
+            }
             "relink_media" => {
                 let (_, mut library) = self.library(args)?;
                 let Some(media) = args["media"].as_u64() else { return Err("`media` must be the media's number".into()) };
@@ -440,6 +452,23 @@ impl Tools for Agent {
                 Effect::Files,
             ),
             tool(
+                "find_media",
+                "Find media",
+                "The media of an event that a search finds: every word in its name or its keywords. The search can be kept with the event \
+                 to be made again, or a kept one forgotten.",
+                object(
+                    json!({
+                        "library": library(),
+                        "words": string("The words to search for"),
+                        "keep": {"type": "boolean", "description": "Keep the search with the event"},
+                        "forget": {"type": "boolean", "description": "Forget the search, if it was kept"},
+                        "event": place("event"),
+                    }),
+                    &["library", "words"],
+                ),
+                Effect::Files,
+            ),
+            tool(
                 "relink_media",
                 "Point media at another file",
                 "Point media at another file: one found again after it was moved, or a better copy of the same thing. Refused when the file \
@@ -700,6 +729,11 @@ mod tests {
         // Media is not pointed at a file outside the roots, nor at one that is not there.
         assert!(call("relink_media", json!({"library": library, "media": id.0, "file": secret.to_str().unwrap()})).0);
         assert!(call("relink_media", json!({"library": library, "media": id.0, "file": inside.join("gone.mp4").to_str().unwrap()})).0);
+        // Media is found by its keywords, and the search kept once.
+        let (failed, text, _) = call("find_media", json!({"library": library, "words": "RAIN", "keep": true}));
+        assert!(!failed && text.contains("Secret"), "{text}");
+        assert!(call("find_media", json!({"library": library, "words": "rain", "keep": true})).0, "kept already");
+        assert_eq!(call("find_media", json!({"library": library, "words": "snow"})).1, "nothing found");
         // Media is grouped as angles by its numbers; a group of media there is not is refused.
         let (failed, text, _) = call("group_media", json!({"library": library, "name": "Scene", "media": [id.0, id.0], "offsets": [0, 0.5]}));
         assert!(!failed && text.starts_with("media "), "{text}");

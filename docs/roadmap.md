@@ -10,7 +10,7 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Library | Sound files (WAV, AIFF, MP3) as media | Done |
 | Library | Still pictures (8-bit PNG, JPEG) as media | Done; a still counts as an hour of media, and is decoded whole when it is added |
 | Library | Other containers (Matroska, MXF, AVI, transport streams), other still formats | Not started (`craft-media`) |
-| Library | Media marked as a favourite or rejected, with keywords, and found by them | Done: marked on the shelf, from the command line (`sort`) and by an agent; the shelf lists what a search of names and keywords finds, and can leave out what is rejected. Marks are for whole media, not parts of it, and no search is kept as a collection |
+| Library | Media marked as a favourite or rejected, with keywords, and found by them | Done: marked on the shelf, from the command line (`sort`) and by an agent; the shelf lists what a search of names and keywords finds, and can leave out what is rejected. A search is kept with its event to be made again with a click ("Keep search", `find --keep`, or an agent). Marks are for whole media, not parts of it |
 | Sequence | Trackless spine that ripples; gaps as nodes; nodes attached in lanes above and below | Built |
 | Sequence | Append, insert, overwrite, attach | Built |
 | Sequence | Delete (ripple), lift (leave a gap), cut at the playhead | Built |

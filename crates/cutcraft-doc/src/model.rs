@@ -1062,11 +1062,14 @@ pub struct Event {
     /// The colour looks the event's nodes can be put through.
     #[serde(default)]
     pub looks: Vec<ColourLook>,
+    /// Searches of the event's media kept to be made again: the words of each.
+    #[serde(default)]
+    pub searches: Vec<String>,
 }
 
 impl Event {
     pub fn new(name: impl Into<String>) -> Event {
-        Event { name: name.into(), assets: Vec::new(), sequences: Vec::new(), looks: Vec::new() }
+        Event { name: name.into(), assets: Vec::new(), sequences: Vec::new(), looks: Vec::new(), searches: Vec::new() }
     }
 
     pub fn asset(&self, id: AssetId) -> Option<&Asset> {
@@ -1135,6 +1138,29 @@ impl Event {
             asset.keywords = keywords;
         }
         true
+    }
+
+    /// The most searches an event keeps.
+    pub const MOST_SEARCHES: usize = 50;
+
+    /// Keeps a search of the event's media to be made again. `false` when it has no words, is kept already, in
+    /// capitals or not, or the event keeps as many as it can.
+    pub fn keep_search(&mut self, search: &str) -> bool {
+        let words = search.split_whitespace().collect::<Vec<_>>().join(" ");
+        let kept = self.searches.iter().any(|have| have.to_lowercase() == words.to_lowercase());
+        if words.is_empty() || kept || self.searches.len() >= Event::MOST_SEARCHES {
+            return false;
+        }
+        self.searches.push(words);
+        true
+    }
+
+    /// Forgets a kept search. `false` if it was not kept.
+    pub fn forget_search(&mut self, search: &str) -> bool {
+        let words = search.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        let before = self.searches.len();
+        self.searches.retain(|have| have.to_lowercase() != words);
+        self.searches.len() < before
     }
 
     /// Says where the proxy of media `id` is, or with `None` that it has none. `false` if the event has no such

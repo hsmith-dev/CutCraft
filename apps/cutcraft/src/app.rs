@@ -1053,6 +1053,32 @@ impl CutCraft {
                 .on_hover_text("Lists only the media with these words in its name or keywords");
             ui.checkbox(&mut self.hide_rejected, "Hide rejected");
         });
+        // The selected event's kept searches: one click makes a search again.
+        let at = self.at.event;
+        let kept: Vec<String> = self.document.library().events.get(at).map(|event| event.searches.clone()).unwrap_or_default();
+        ui.horizontal_wrapped(|ui| {
+            let typed = self.find.split_whitespace().collect::<Vec<_>>().join(" ");
+            let new = !typed.is_empty() && !kept.iter().any(|have| have.to_lowercase() == typed.to_lowercase());
+            if ui
+                .add_enabled(new, egui::Button::new("Keep search").small())
+                .on_hover_text("Keep these words with the selected event, to search for them again")
+                .clicked()
+            {
+                self.document.change(|library| library.events.get_mut(at).is_some_and(|event| event.keep_search(&typed)));
+            }
+            for search in &kept {
+                if ui
+                    .selectable_label(typed.to_lowercase() == search.to_lowercase(), format!("⌕ {search}"))
+                    .on_hover_text("Search for these words again")
+                    .clicked()
+                {
+                    self.find = search.clone();
+                }
+                if ui.small_button("✕").on_hover_text(format!("Forget the search for {search}")).clicked() {
+                    self.document.change(|library| library.events.get_mut(at).is_some_and(|event| event.forget_search(search)));
+                }
+            }
+        });
         let library = self.document.library().clone();
         let mut nested: Option<SequenceRef> = None;
         let mut sorted: Option<Sorting> = None;
@@ -2733,6 +2759,29 @@ mod tests {
         app.running = true;
         frame(&mut app, &context, Vec::new());
         assert_eq!(app.skim, None);
+    }
+
+    /// A search is kept with its event, made again with a click, and forgotten.
+    #[test]
+    fn a_search_of_the_shelf_is_kept_made_again_and_forgotten() {
+        let mut app = CutCraft::open(None);
+        let context = egui::Context::default();
+        let click = |app: &mut CutCraft, text: &str| {
+            let at = name_at(app, &context, text) + vec2(2.0, -5.0);
+            drag(app, &context, at, at);
+        };
+        app.find = "  night   rain ".into();
+        click(&mut app, "Keep search");
+        assert_eq!(app.document.library().events[0].searches, ["night rain"]);
+        // Kept once: the same words in capitals are the same search.
+        app.find = "NIGHT rain".into();
+        assert!(!app.document.change(|library| library.events[0].keep_search("Night Rain")));
+        app.find.clear();
+        click(&mut app, "⌕ night rain");
+        assert_eq!(app.find, "night rain");
+        app.document.change(|library| library.events[0].forget_search("NIGHT RAIN"));
+        assert!(app.document.library().events[0].searches.is_empty());
+        assert!(!written(&mut app, &context).iter().any(|(_, text)| text.contains("⌕")));
     }
 
     /// A node on grouped media shows each angle's picture at the playhead in its settings, and a click on one

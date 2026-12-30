@@ -88,6 +88,21 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         event: usize,
     },
+    /// List the media of an event that a search finds: every word in its name or its keywords. The search can be
+    /// kept with the event to be made again, or a kept one forgotten.
+    Find {
+        library: PathBuf,
+        /// The words to search for.
+        words: String,
+        #[arg(long, default_value_t = 0)]
+        event: usize,
+        /// Keep the search with the event.
+        #[arg(long, conflicts_with = "forget")]
+        keep: bool,
+        /// Forget the search, if it was kept.
+        #[arg(long)]
+        forget: bool,
+    },
     /// Point media at another file: one found again after it was moved, or a better copy of the same thing.
     Relink {
         library: PathBuf,
@@ -386,6 +401,23 @@ fn proxy(event: &mut Event, media: u64, movie: &Path, wide: u32) -> Result<Strin
     Ok(format!("media {media} has the proxy {} ({})", movie.display(), done.said()))
 }
 
+/// The media of `event` that `words` find, one to a line, after keeping or forgetting the search if asked.
+fn find(event: &mut Event, words: &str, keep: bool, forget: bool) -> Result<String, String> {
+    if keep && !event.keep_search(words) {
+        return Err("the search has no words, is kept already, or the event keeps as many as it can".into());
+    }
+    if forget && !event.forget_search(words) {
+        return Err("no such search is kept".into());
+    }
+    let found: Vec<String> = event
+        .assets
+        .iter()
+        .filter(|asset| asset.found_by(words))
+        .map(|asset| format!("media {}: {} ({})", asset.id.0, asset.name, sorted(asset)))
+        .collect();
+    Ok(if found.is_empty() { "nothing found".to_string() } else { found.join("\n") })
+}
+
 /// Points media at `file`, and says what it is now.
 fn relink(event: &mut Event, media: u64, file: &Path) -> Result<String, String> {
     let (duration, video, audio) = facts(file)?;
@@ -413,6 +445,9 @@ fn info(library: &Library) {
             let sound = asset.audio.map_or("no sound".to_string(), |audio| format!("{} channels", audio.channels));
             let proxy = if asset.proxy.is_some() { "; has a proxy" } else { "" };
             println!("  media {}: {} ({:.2} s, {picture}, {sound}; {}{proxy})", asset.id.0, asset.name, asset.duration.seconds(), sorted(asset));
+        }
+        for search in &event.searches {
+            println!("  kept search: {search}");
         }
         for look in &event.looks {
             println!("  look {}: {} ({} steps)", look.id, look.name, look.size);
@@ -603,6 +638,12 @@ fn run(cli: Cli) -> Result<(), String> {
             let Some(into) = loaded.events.get_mut(event) else { return Err(format!("the library has no event {event}")) };
             println!("{}", proxy(into, media, &movie, wide)?);
             write(&library, &loaded)
+        }
+        Command::Find { library, words, event, keep, forget } => {
+            let mut loaded = read(&library)?;
+            let Some(into) = loaded.events.get_mut(event) else { return Err(format!("the library has no event {event}")) };
+            println!("{}", find(into, &words, keep, forget)?);
+            if keep || forget { write(&library, &loaded) } else { Ok(()) }
         }
         Command::Relink { library, media, file, event } => {
             let mut loaded = read(&library)?;
