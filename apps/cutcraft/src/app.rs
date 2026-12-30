@@ -54,6 +54,8 @@ pub struct CutCraft {
     movie_path: String,
     exporting: Option<Exporting>,
     viewer: Viewer,
+    /// The preview shows a waveform beside the picture.
+    scope: bool,
     /// The system's file choosers, and what each answer is for.
     choosers: Dialogs<Choice>,
 }
@@ -139,6 +141,17 @@ struct Viewer {
     coming: Option<Wanted>,
     /// The frame on screen, with what it is a frame of.
     shown: Option<(Wanted, egui::TextureHandle, Vec<String>)>,
+    /// The waveform of the frame on screen, while the scope is open.
+    scope: Option<egui::TextureHandle>,
+}
+
+/// The waveform of a frame as a picture: across it as the frame is across, the level of red, green and blue up
+/// it from none at the bottom to full at the top, brighter where more of a column has that level.
+fn waveform_of(frame: &cutcraft_render::Frame) -> (usize, usize, Vec<u8>) {
+    let signal = craft_scopes::Signal::from_rgba8_max(frame.width as usize, frame.height as usize, &frame.rgba, 256, 256);
+    let wave = craft_scopes::waveform(&signal, craft_scopes::WaveformType::Rgb, &craft_scopes::Params::default());
+    let layers: Vec<_> = wave.traces.iter().zip([[1.0, 0.3, 0.3], [0.3, 1.0, 0.3], [0.4, 0.5, 1.0]]).collect();
+    craft_scopes::paint::grids(&layers, craft_scopes::paint::waveform_reference(wave.per_column), 1.0)
 }
 
 impl Viewer {
@@ -240,6 +253,7 @@ impl CutCraft {
             movie_path: String::new(),
             exporting: None,
             viewer: Viewer::default(),
+            scope: false,
             choosers: Dialogs::new(Wake::none()),
         }
     }
@@ -769,9 +783,20 @@ impl CutCraft {
     }
 
     fn preview(&mut self, ui: &mut Ui) {
-        let rect = ui.available_rect_before_wrap();
+        let whole = ui.available_rect_before_wrap();
         let visuals = ui.visuals().clone();
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, visuals.extreme_bg_color);
+        ui.painter().rect_filled(whole, CornerRadius::ZERO, visuals.extreme_bg_color);
+        // The scope takes the right of the preview while it is open.
+        let (rect, beside) = if self.scope { whole.split_left_right_at_fraction(0.62) } else { (whole, Rect::NOTHING) };
+        if self.scope {
+            let inner = beside.shrink(8.0);
+            ui.painter().rect_stroke(inner, CornerRadius::ZERO, visuals.widgets.noninteractive.bg_stroke, StrokeKind::Inside);
+            if let Some(scope) = &self.viewer.scope {
+                ui.painter().image(scope.id(), inner, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+            }
+            let label = "Waveform: red, green and blue, none at the bottom to full at the top";
+            ui.painter().text(inner.left_top() + vec2(4.0, 4.0), Align2::LEFT_TOP, label, FontId::proportional(11.0), visuals.text_color());
+        }
         let playing = self.playing();
         let library = self.document.library();
         if let (Some(event), Some(sequence)) = (library.events.get(self.at.event), library.sequence(self.at)) {
@@ -781,6 +806,11 @@ impl CutCraft {
             if let Some((wanted, frame)) = self.viewer.take() {
                 let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
                 let texture = ui.ctx().load_texture("cutcraft preview", image, egui::TextureOptions::LINEAR);
+                self.viewer.scope = self.scope.then(|| {
+                    let (width, height, pixels) = waveform_of(&frame);
+                    let image = egui::ColorImage::from_rgba_premultiplied([width, height], &pixels);
+                    ui.ctx().load_texture("cutcraft scope", image, egui::TextureOptions::LINEAR)
+                });
                 self.viewer.shown = Some((wanted, texture, frame.notes));
             }
             if !self.viewer.shown.as_ref().is_some_and(|(shown, _, _)| shown.is(sequence, time, wide)) {
@@ -806,7 +836,7 @@ impl CutCraft {
                 );
             }
         }
-        ui.allocate_rect(rect, Sense::hover());
+        ui.allocate_rect(whole, Sense::hover());
     }
 
     /// Moves the playhead with the clock while playing, and stops at the end.
@@ -867,6 +897,12 @@ impl CutCraft {
             if ui.button("To start").clicked() {
                 self.playhead = Tick::ZERO;
                 self.running = false;
+            }
+            if ui.checkbox(&mut self.scope, "Scope").on_hover_text("Show the waveform of the frame at the playhead").changed() {
+                // The frame on screen is asked for again, to draw its waveform or to let it go.
+                self.viewer.shown = None;
+                self.viewer.coming = None;
+                self.viewer.scope = None;
             }
             ui.separator();
             if ui.button("Append").on_hover_text("Put the selected media at the end of the spine").clicked()
@@ -1468,5 +1504,28 @@ mod tests {
         app.playhead = second + second + second;
         click(&mut app, "Add keyframe");
         assert!(keyframes(&app).is_empty());
+    }
+
+    /// The waveform has light where the frame has levels: low down for a black frame, and high up too for letters.
+    #[test]
+    fn a_waveform_is_lit_at_the_levels_the_frame_has() {
+        let mut app = CutCraft::open(None);
+        let second = Tick::from_seconds_f64(1.0);
+        app.edit(Edit::Append { node: Node::new("Words", Content::Title { text: "Hello".into() }, second) });
+        let library = app.document.library().clone();
+        let (event, sequence) = (&library.events[0], &library.events[0].sequences[0]);
+        let mut renderer = Renderer::new();
+        // Lit pixels in the top half of the scope and in the bottom half.
+        let lit = |time: Tick, renderer: &mut Renderer| {
+            let (width, height, pixels) = waveform_of(&renderer.frame_within(event, sequence, time, 320));
+            assert!(width > 0 && height > 1 && pixels.len() == width * height * 4);
+            let count = |rows: &[u8]| rows.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] > 0).count();
+            let (top, bottom) = pixels.split_at(width * (height / 2) * 4);
+            (count(top), count(bottom))
+        };
+        let (top, bottom) = lit(second + second, &mut renderer);
+        assert!(top == 0 && bottom > 0, "past the end the frame is black: {top}, {bottom}");
+        let (top, bottom) = lit(Tick::ZERO, &mut renderer);
+        assert!(top > 0 && bottom > 0, "white letters on black: {top}, {bottom}");
     }
 }

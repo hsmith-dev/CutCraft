@@ -1904,6 +1904,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-scopes"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b#fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b"
+dependencies = [
+ "craft-color",
+ "serde",
+]
+
+[[package]]
 name = "craft-settings"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b#fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b"
@@ -2470,6 +2479,7 @@ dependencies = [
  "cpal",
  "craft",
  "craft-atomic",
+ "craft-scopes",
  "craft-timeline",
  "cutcraft-doc",
  "cutcraft-media",

@@ -31,7 +31,8 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Picture | Dissolve between neighbours on the spine, centred on the cut, picture and sound; fade in and out per node | Built. The picture coming in is laid over the one going out, so a see-through picture coming in does not fade the other away. Transitions in imported documents are dropped, with a note |
 | Picture | Other ways in across a cut: wipe from the left, slide in from the right, dip to black | Done; the sound crosses evenly in all of them. Other directions and shapes: not started |
 | Picture | Exposure, contrast, saturation and warmth of a node | Done, on 8-bit pictures taken as sRGB; FCPXML does not keep them |
-| Picture | Colour wheels and curves, scopes, looks, colour management | Not started (`craft-scopes`, `craft-cms`) |
+| Picture | A waveform scope of the frame at the playhead, beside the preview | Done (`craft-scopes`) |
+| Picture | Colour wheels and curves, other scopes (parade, histogram, vectorscope), looks, colour management | Not started (`craft-scopes`, `craft-cms`) |
 | Picture | Titles | Plain white text drawn in frames and exports, centred lines, placed and sized like any picture. One built-in font (Ubuntu Light), no shaping, so joining and right-to-left scripts do not set correctly; characters the font lacks are left out and reported. No styles. Not carried by FCPXML, with a note |
 | Picture | A node's media played faster or slower, at one speed | Done, from a twentieth to twenty times; frames are repeated or skipped, not blended, and sound goes higher or lower with the speed |
 | Picture | Speed that changes within a node, playing backwards, freeze frames | Not started; a backwards clip is read as forwards, with a note |
