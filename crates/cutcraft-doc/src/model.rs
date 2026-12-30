@@ -148,17 +148,23 @@ pub struct TitleStyle {
     pub align: Align,
     /// How solid the dark plate behind the letters is, 0 for none to 1.
     pub backing: f64,
+    /// How thick the dark line around the letters is, 0 for none to 1, which is a tenth of a line's height.
+    #[serde(default)]
+    pub outline: f64,
+    /// How dark the soft shadow below and to the right of the letters is, 0 for none to 1.
+    #[serde(default)]
+    pub shadow: f64,
 }
 
 impl Default for TitleStyle {
     fn default() -> TitleStyle {
-        TitleStyle { colour: [255; 3], align: Align::Centre, backing: 0.0 }
+        TitleStyle { colour: [255; 3], align: Align::Centre, backing: 0.0, outline: 0.0, shadow: 0.0 }
     }
 }
 
 impl TitleStyle {
     pub fn is_valid(&self) -> bool {
-        self.backing.is_finite() && (0.0..=1.0).contains(&self.backing)
+        [self.backing, self.outline, self.shadow].iter().all(|value| (0.0..=1.0).contains(value))
     }
 }
 

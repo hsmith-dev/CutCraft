@@ -85,7 +85,10 @@ pub fn picture(text: &str, size: f32, style: TitleStyle) -> Option<(Picture, usi
     let advances = font.glyph_metrics(scale, LocationRef::default());
     let (charmap, outlines) = (font.charmap(), font.outline_glyphs());
     let line_height = (metrics.ascent - metrics.descent + metrics.leading).max(size);
-    let pad = (size / 4.0).ceil();
+    // Room around the letters, and more for a line around them and a shadow beside them.
+    let around = (style.outline.clamp(0.0, 1.0) as f32 * size / 10.0).round();
+    let (cast, soft) = if style.shadow > 0.0 { ((size / 14.0).ceil(), (size / 20.0).ceil()) } else { (0.0, 0.0) };
+    let pad = (size / 4.0).ceil() + around + cast + 2.0 * soft;
 
     let mut missing = 0;
     let mut lines = Vec::new();
@@ -158,16 +161,108 @@ pub fn picture(text: &str, size: f32, style: TitleStyle) -> Option<(Picture, usi
             }
         }
     }
+    // The line around the letters is the letters spread out: softened, and then made solid wherever any of them reached.
+    let line = (around > 0.0).then(|| {
+        let mut spread = cover.clone();
+        for _ in 0..2 {
+            soften(&mut spread, w, h, (around / 1.5).ceil() as usize);
+        }
+        spread.iter().map(|value| ((value - 0.02) * 12.0).clamp(0.0, 1.0)).collect::<Vec<f32>>()
+    });
+    // The shadow is the letters softened, moved down and to the right.
+    let shadow = (style.shadow > 0.0).then(|| {
+        let mut soft_cover = cover.clone();
+        for _ in 0..2 {
+            soften(&mut soft_cover, w, h, soft as usize);
+        }
+        (soft_cover, cast as usize, style.shadow.clamp(0.0, 1.0) as f32)
+    });
     let mut rgba = Vec::with_capacity(w * h * 4);
-    // The letters lie on a black plate that is `backing` solid: where a letter half covers a pixel, the colour
-    // of the pixel is that much of the letter's.
+    // The letters lie over what is dark behind them: their line, their shadow and a plate that is `backing` solid.
+    // Where a letter half covers a pixel over nothing, the colour of the pixel is that much of the letter's.
     let backing = style.backing.clamp(0.0, 1.0) as f32;
-    for value in cover {
+    for (index, value) in cover.iter().enumerate() {
         let letter = value.clamp(0.0, 1.0);
-        let alpha = letter + backing * (1.0 - letter);
+        let lined = line.as_ref().map_or(0.0, |line| line[index]);
+        let shaded = shadow.as_ref().map_or(0.0, |(soft_cover, cast, dark)| {
+            let (x, y) = (index % w, index / w);
+            if x >= *cast && y >= *cast { soft_cover[(y - cast) * w + x - cast].clamp(0.0, 1.0) * dark } else { 0.0 }
+        });
+        let alpha = 1.0 - (1.0 - letter) * (1.0 - lined) * (1.0 - shaded) * (1.0 - backing);
         let share = if alpha > 0.0 { letter / alpha } else { 1.0 };
         let [red, green, blue] = style.colour.map(|channel| (f32::from(channel) * share).round() as u8);
         rgba.extend_from_slice(&[red, green, blue, (alpha * 255.0).round() as u8]);
     }
     Some((Picture { width: w as u32, height: h as u32, rgba }, missing))
+}
+
+/// Makes each value the mean of those within `reach` of it, along the rows and then along the columns.
+fn soften(values: &mut [f32], wide: usize, tall: usize, reach: usize) {
+    if reach == 0 || wide == 0 || tall == 0 {
+        return;
+    }
+    let mut line = vec![0f32; wide.max(tall)];
+    for (count, step, lines) in [(wide, 1, tall), (tall, wide, wide)] {
+        for index in 0..lines {
+            let start = if step == 1 { index * wide } else { index };
+            for at in 0..count {
+                line[at] = values[start + at * step];
+            }
+            // A running sum of the values within reach; past an edge there is nothing.
+            let read = |at: isize| if at < 0 || at >= count as isize { 0.0 } else { line[at as usize] };
+            let mut sum: f32 = (0..=reach as isize).map(read).sum();
+            for at in 0..count {
+                values[start + at * step] = sum / (2 * reach + 1) as f32;
+                sum += read(at as isize + reach as isize + 1) - read(at as isize - reach as isize);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// How much of a picture is covered, and how much of the letters' colour is in it.
+    fn sums(picture: &Picture) -> (u64, f64) {
+        let pixels = picture.rgba.as_chunks::<4>().0;
+        let covered = pixels.iter().map(|pixel| u64::from(pixel[3])).sum();
+        (covered, pixels.iter().map(|pixel| u64::from(pixel[0]) * u64::from(pixel[3])).sum::<u64>() as f64)
+    }
+
+    #[test]
+    fn an_outline_and_a_shadow_cover_more_around_the_letters_and_leave_the_letters_as_light() {
+        let of = |style: TitleStyle| picture("HI", 60.0, style).unwrap().0;
+        let plain = of(TitleStyle::default());
+        let (covered, colour) = sums(&plain);
+        let thin = of(TitleStyle { outline: 0.4, ..TitleStyle::default() });
+        let thick = of(TitleStyle { outline: 1.0, ..TitleStyle::default() });
+        assert!(sums(&thick).0 > sums(&thin).0 && sums(&thin).0 > covered, "a thicker line covers more");
+        let faint = of(TitleStyle { shadow: 0.3, ..TitleStyle::default() });
+        let dark = of(TitleStyle { shadow: 1.0, ..TitleStyle::default() });
+        assert!(sums(&dark).0 > sums(&faint).0 && sums(&faint).0 > covered, "a darker shadow covers more");
+        for dressed in [&thin, &thick, &faint, &dark] {
+            assert!(dressed.width > plain.width && dressed.height > plain.height, "there is room for it");
+            // What is added is dark: the letters' own light stays.
+            assert!((sums(dressed).1 - colour).abs() < colour * 0.03, "{} of {colour}", sums(dressed).1);
+            // And nothing reaches the edge of the picture, where it would be cut off.
+            let (w, h) = (dressed.width as usize, dressed.height as usize);
+            let edge = (0..w).flat_map(|x| [x, (h - 1) * w + x]).chain((0..h).flat_map(|y| [y * w, y * w + w - 1]));
+            assert!(edge.map(|at| dressed.rgba[at * 4 + 3]).all(|alpha| alpha == 0));
+        }
+        // The shadow falls below and to the right: more is covered in that corner than in the one opposite.
+        let (w, h) = (dark.width as usize, dark.height as usize);
+        let corner = |right_low: bool| {
+            let inside = |x: usize, y: usize| if right_low { x >= w / 2 && y >= h / 2 } else { x < w / 2 && y < h / 2 };
+            (0..w * h)
+                .filter(|at| inside(at % w, at / w))
+                .map(|at| u64::from(dark.rgba[at * 4 + 3]) - u64::from(dark.rgba[at * 4 + 3]).min(u64::from(dark.rgba[at * 4])))
+                .sum::<u64>()
+        };
+        assert!(corner(true) > corner(false), "{} and {}", corner(true), corner(false));
+        assert!(
+            !TitleStyle { outline: 1.5, ..TitleStyle::default() }.is_valid() && !TitleStyle { shadow: f64::NAN, ..TitleStyle::default() }.is_valid()
+        );
+    }
 }

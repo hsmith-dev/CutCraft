@@ -1021,6 +1021,14 @@ impl CutCraft {
                 for (align, name) in [(Align::Left, "Left"), (Align::Centre, "Centre"), (Align::Right, "Right")] {
                     changed |= ui.selectable_value(&mut style.align, align, name).changed();
                 }
+                // Small, beside the rest: the inspector is short of height.
+                for (value, name, hint) in [
+                    (&mut style.outline, "Outline", "How thick the dark line around the letters is, none to 1"),
+                    (&mut style.shadow, "Shadow", "How dark the soft shadow below and to the right of the letters is, none to 1"),
+                ] {
+                    ui.label(name);
+                    changed |= ui.add(egui::DragValue::new(value).range(0.0..=1.0).speed(0.01).fixed_decimals(2)).on_hover_text(hint).changed();
+                }
                 if changed {
                     self.edit(Edit::SetTitleStyle { id, style });
                 }

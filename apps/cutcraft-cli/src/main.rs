@@ -350,7 +350,10 @@ fn examples() -> Vec<Edit> {
         Edit::SetRole { id, role: "dialogue".into() },
         Edit::Rename { id, name: "Wide".into() },
         Edit::SetTitle { id, text: "Hello".into() },
-        Edit::SetTitleStyle { id, style: cutcraft_doc::TitleStyle { colour: [255, 220, 0], align: cutcraft_doc::Align::Left, backing: 0.5 } },
+        Edit::SetTitleStyle {
+            id,
+            style: cutcraft_doc::TitleStyle { colour: [255, 220, 0], align: cutcraft_doc::Align::Left, backing: 0.5, outline: 0.5, shadow: 0.5 },
+        },
         Edit::AddMarker { id, offset: Tick::ZERO, name: "Here".into() },
         Edit::RemoveMarker { id, offset: Tick::ZERO },
     ]
