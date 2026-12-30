@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::io::BufWriter;
 use std::path::Path;
 
+use craft_audio_dsp::biquad::{Biquad, Coeffs, FilterType};
 use craft_media::isobmff::{AvcConfig, Brand, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use craft_video::h264::{Encoder, EncoderConfig, PacketFormat, RateControl, YuvFrame};
 use cutcraft_doc::{Colour, Content, Crop, Event, NodeId, Placement, Sequence, Tick, Transition};
@@ -301,6 +302,9 @@ impl Renderer {
     }
 }
 
+/// How many samples before a block a node with a cut is heard from, for the cut to settle.
+const LEAD: u64 = 4096;
+
 impl Renderer {
     /// The sound of `sequence` for `frames` samples from sample `start`, at the sequence's sample rate.
     pub fn mix(&mut self, event: &Event, sequence: &Sequence, start: u64, frames: usize) -> Mix {
@@ -330,6 +334,11 @@ impl Renderer {
                 let played = if node.backwards { node_end - time } else { time - node_start };
                 (source_in.seconds() + played * node.speed).max(0.0)
             };
+            // A cut settles on the sound from a little before the block, so that sound is made too.
+            let shaped = node.tone.low_cut > 0.0 || node.tone.high_cut > 0.0;
+            let lead = if shaped { start.min(LEAD) as usize } else { 0 };
+            let begin = start - lead as u64;
+            let from = seconds(begin);
             let inside;
             // The samples to read, how many there are to a second, and which of them the first one is.
             let (left, right, step, first): (&[f32], &[f32], f64, f64) = if let Some(index) = asset.sequence {
@@ -364,16 +373,15 @@ impl Renderer {
                     }
                 }
             };
-            let steady = node.levels.is_empty().then(|| 10f64.powf(node.gain_db / 20.0) as f32);
-            for at in 0..frames {
-                let time = seconds(start + at as u64);
+            let (mut own_left, mut own_right) = (vec![0.0f32; lead + frames], vec![0.0f32; lead + frames]);
+            for at in 0..lead + frames {
+                let time = seconds(begin + at as u64);
                 if time < node_from || time >= node_until {
                     continue;
                 }
                 // Where this moment is in the file, between two of its samples.
                 // A node at another speed plays its sound higher or lower with it.
                 let position = (media_at(time) * step - first).max(0.0);
-                let level = span.levels_at(time).map_or(0.0, |(_, sound)| sound) as f32;
                 let index = position.floor() as usize;
                 let part = (position - position.floor()) as f32;
                 let read = |channel: &[f32]| match (channel.get(index), channel.get(index + 1)) {
@@ -381,9 +389,28 @@ impl Renderer {
                     (Some(a), None) => *a,
                     _ => 0.0,
                 };
+                (own_left[at], own_right[at]) = (read(left), read(right));
+            }
+            for (kind, hertz) in [(FilterType::HighPass, node.tone.low_cut), (FilterType::LowPass, node.tone.high_cut)] {
+                if hertz > 0.0 {
+                    // No cut can be set above what the sequence's rate can carry.
+                    let cut = Coeffs::design(kind, f64::from(rate), hertz.min(f64::from(rate) * 0.45), std::f64::consts::FRAC_1_SQRT_2, 0.0);
+                    Biquad::new().process(&cut, &mut own_left);
+                    Biquad::new().process(&cut, &mut own_right);
+                }
+            }
+            // To one side, the other side's sound fades and this side's stays as it was.
+            let sides = craft_audio_dsp::pan::gains(node.tone.pan as f32, craft_audio_dsp::pan::PanLaw::Zero);
+            let steady = node.levels.is_empty().then(|| 10f64.powf(node.gain_db / 20.0) as f32);
+            for at in 0..frames {
+                let time = seconds(start + at as u64);
+                if time < node_from || time >= node_until {
+                    continue;
+                }
+                let level = span.levels_at(time).map_or(0.0, |(_, sound)| sound) as f32;
                 let gain = steady.unwrap_or_else(|| 10f64.powf(node.gain_at(time - node_start) / 20.0) as f32);
-                mix.left[at] += read(left) * gain * level;
-                mix.right[at] += read(right) * gain * level;
+                mix.left[at] += own_left[lead + at] * gain * level * sides.0;
+                mix.right[at] += own_right[lead + at] * gain * level * sides.1;
             }
         }
         mix

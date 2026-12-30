@@ -31,6 +31,7 @@ craft-media = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a2
 craft-video = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b", features = ["h264", "hevc-decode", "prores", "threads"] }
 craft-media-source = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }
 craft-audio = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b", features = ["decode-native", "aac-encode"] }
+craft-audio-dsp = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }
 craft-frame = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }
 craft-scopes = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }
 craft-jpeg = { git = "https://github.com/storytold/craft-libs", rev = "fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b" }

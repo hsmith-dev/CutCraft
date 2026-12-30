@@ -16,7 +16,7 @@ use craft_timeline::Report;
 use cutcraft_doc::interchange::{self, Document as TimelineDocument};
 use cutcraft_doc::{
     Align, Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Event, Format, Keyframe, Level, Library, Node, NodeId, Rating, Sequence,
-    SequenceRef, Take, Tick, Transition, VideoInfo,
+    SequenceRef, Take, Tick, Tone, Transition, VideoInfo,
 };
 use cutcraft_render::{Delivery, Quality, Renderer};
 use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -1093,6 +1093,31 @@ impl CutCraft {
             if ui.checkbox(&mut backwards, "Backwards").on_hover_text("Plays the same media from its end to its start, picture and sound").changed() {
                 self.edit(Edit::SetBackwards { id, backwards });
             }
+            egui::CollapsingHeader::new("Sound shape").id_salt("cutcraft sound shape").show(ui, |ui| {
+                let mut tone = node.tone;
+                let pan = ui.add(egui::Slider::new(&mut tone.pan, -1.0..=1.0).text("Left – right"));
+                let pan = pan.on_hover_text("Where the sound sits: to one side, the other side's sound fades");
+                // A cut is off at nothing, and otherwise somewhere a cut of its kind can be.
+                let cut = |ui: &mut Ui, hertz: &mut f64, name: &str, range: std::ops::RangeInclusive<f64>, hint: &str| {
+                    ui.horizontal(|ui| {
+                        let mut on = *hertz > 0.0;
+                        let mut changed = ui.checkbox(&mut on, name).on_hover_text(hint).changed();
+                        if changed {
+                            *hertz = if on { (*range.start() * *range.end()).sqrt().round() } else { 0.0 };
+                        }
+                        if on {
+                            changed |= ui.add(egui::DragValue::new(hertz).range(range).speed(5.0).suffix(" Hz")).changed();
+                        }
+                        changed
+                    })
+                    .inner
+                };
+                let low = cut(ui, &mut tone.low_cut, "Low cut", Tone::LOW_CUTS, "Takes away the sound below this, such as rumble");
+                let high = cut(ui, &mut tone.high_cut, "High cut", Tone::HIGH_CUTS, "Takes away the sound above this, such as hiss");
+                if pan.changed() || low || high {
+                    self.edit(Edit::SetTone { id, tone });
+                }
+            });
         }
         ui.separator();
         ui.horizontal_wrapped(|ui| {

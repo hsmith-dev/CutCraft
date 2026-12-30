@@ -89,6 +89,8 @@ struct Extra {
     transition: Transition,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     style: Option<TitleStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tone: Option<crate::model::Tone>,
 }
 
 fn is_dissolve(transition: &Transition) -> bool {
@@ -118,6 +120,7 @@ fn extra_of(node: &Node) -> Option<String> {
         dissolve: node.dissolve,
         transition: node.transition,
         style: (node.style != TitleStyle::default()).then_some(node.style),
+        tone: (node.tone != crate::model::Tone::default()).then_some(node.tone),
     };
     let text = serde_json::to_string(&extra).ok()?;
     (text != "{}").then_some(text)
@@ -301,8 +304,12 @@ pub fn write(event: &Event, sequence: &Sequence, document: Document, report: &mu
             let node = placed.node;
             let fades = [node.fade_in, node.fade_out, node.dissolve].iter().any(|time| *time > Tick::ZERO);
             let picture = node.placement != Placement::default() || node.crop != Crop::default() || node.colour != Colour::default();
-            if picture || fades || !node.role.is_empty() || !node.keyframes.is_empty() || !node.levels.is_empty() {
-                report.warn(format!("the placement, crop, colour, keyframes, levels, fades, dissolve and role of \"{}\" are not kept", node.name));
+            let sound = !node.levels.is_empty() || node.tone != crate::model::Tone::default();
+            if picture || fades || sound || !node.role.is_empty() || !node.keyframes.is_empty() {
+                report.warn(format!(
+                    "the placement, crop, colour, keyframes, levels, sound shape, fades, dissolve and role of \"{}\" are not kept",
+                    node.name
+                ));
             }
         }
     }
@@ -364,6 +371,7 @@ fn node_of(project: &Project, clip: &TrackItem, assets: &BTreeMap<ItemId, AssetI
     node.keyframes.sort_by_key(|keyframe| keyframe.offset);
     node.keyframes.dedup_by_key(|keyframe| keyframe.offset);
     node.smooth = extra.smooth;
+    node.tone = extra.tone.filter(|tone| tone.is_valid() && matches!(node.content, Content::Media { .. })).unwrap_or_default();
     node.levels = extra.levels.into_iter().filter(crate::model::Level::is_valid).collect();
     node.levels.sort_by_key(|level| level.offset);
     node.levels.dedup_by_key(|level| level.offset);

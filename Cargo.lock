@@ -1176,6 +1176,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-audio-dsp"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b#fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b"
+
+[[package]]
 name = "craft-automation"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b#fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b"
@@ -2542,6 +2547,7 @@ name = "cutcraft-render"
 version = "0.1.0"
 dependencies = [
  "craft-audio",
+ "craft-audio-dsp",
  "craft-media",
  "craft-png",
  "craft-video",

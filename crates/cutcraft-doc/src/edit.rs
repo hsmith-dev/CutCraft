@@ -10,7 +10,8 @@ use craft_time::Tick;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    AssetId, Attached, Colour, Content, Crop, Keyframe, Level, Marker, Node, NodeId, Place, Placement, SPEEDS, Sequence, Take, TitleStyle, Transition,
+    AssetId, Attached, Colour, Content, Crop, Keyframe, Level, Marker, Node, NodeId, Place, Placement, SPEEDS, Sequence, Take, TitleStyle, Tone,
+    Transition,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +91,11 @@ pub enum Edit {
     SetGain {
         id: NodeId,
         gain_db: f64,
+    },
+    /// Shape a node's sound: where it sits between left and right, and what is cut from its low and high ends.
+    SetTone {
+        id: NodeId,
+        tone: Tone,
     },
     SetOpacity {
         id: NodeId,
@@ -588,6 +594,19 @@ impl Sequence {
                     return Err(EditError::BadValue);
                 }
                 self.node_mut(id).ok_or(EditError::NoSuchNode(id))?.gain_db = gain_db;
+            }
+            Edit::SetTone { id, tone } => {
+                if !tone.is_valid() {
+                    return Err(EditError::BadValue);
+                }
+                let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;
+                if !matches!(node.content, Content::Media { .. }) {
+                    return Err(EditError::NotMedia);
+                }
+                if node.tone == tone {
+                    return Err(EditError::NothingToDo);
+                }
+                node.tone = tone;
             }
             Edit::SetOpacity { id, opacity } => {
                 if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {

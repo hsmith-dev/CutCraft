@@ -557,3 +557,54 @@ fn the_sound_alone_is_written_as_long_as_the_part_asked_for() {
     assert_eq!(export(&event, &cut, &wav, |_, _| false), Err(ExportError::Stopped));
     assert!(!wav.exists());
 }
+
+#[test]
+fn a_node_s_sound_goes_to_a_side_and_loses_what_is_cut() {
+    // The movie's sound is one steady tone of 440 hertz.
+    let (mut event, mut cut) = with_movie();
+    let path = PathBuf::from(event.assets[0].path.clone().unwrap());
+    event.assets[0].audio = probe(&path).unwrap().sound.map(|(sample_rate, channels)| AudioInfo { sample_rate, channels });
+    let id = cut.spine[0].id;
+    let mut renderer = Renderer::new();
+    let mut heard = |cut: &Sequence, start: u64, frames: usize| {
+        let mix = renderer.mix(&event, cut, start, frames);
+        assert!(mix.notes.is_empty(), "{:?}", mix.notes);
+        mix
+    };
+    let plain = heard(&cut, 12_000, 12_000);
+    let (left, right) = (loudness(&plain.left), loudness(&plain.right));
+    assert!(left > 0.0 && right > 0.0);
+    let set = |cut: &mut Sequence, tone: cutcraft_doc::Tone| cut.apply(Edit::SetTone { id, tone }, &MediaLengths::new());
+
+    set(&mut cut, cutcraft_doc::Tone { pan: -1.0, ..Default::default() }).unwrap();
+    let sided = heard(&cut, 12_000, 12_000);
+    assert_eq!((loudness(&sided.left), loudness(&sided.right)), (left, 0.0), "all to the left: the left as it was");
+    set(&mut cut, cutcraft_doc::Tone { pan: 0.5, ..Default::default() }).unwrap();
+    let sided = heard(&cut, 12_000, 12_000);
+    assert!(loudness(&sided.left) < left && loudness(&sided.left) > 0.0 && loudness(&sided.right) == right);
+
+    // A low cut far above the tone takes nearly all of it; a high cut above it leaves nearly all.
+    set(&mut cut, cutcraft_doc::Tone { low_cut: 2000.0, ..Default::default() }).unwrap();
+    let thin = heard(&cut, 12_000, 12_000);
+    assert!(loudness(&thin.left) < left / 50.0, "{} of {left}", loudness(&thin.left));
+    // A block sounds the same heard by itself as in the middle of a longer one.
+    let (short, long) = (heard(&cut, 24_000, 1000), heard(&cut, 20_000, 6000));
+    let apart: Vec<f32> = short.left.iter().zip(&long.left[4000..5000]).map(|(a, b)| a - b).collect();
+    assert!(loudness(&apart) < loudness(&short.left) / 10_000.0, "{} of {}", loudness(&apart), loudness(&short.left));
+    set(&mut cut, cutcraft_doc::Tone { high_cut: 4000.0, ..Default::default() }).unwrap();
+    assert!(loudness(&heard(&cut, 12_000, 12_000).left) > left * 0.8);
+    set(&mut cut, cutcraft_doc::Tone { high_cut: 500.0, low_cut: 20.0, ..Default::default() }).unwrap();
+    let dull = loudness(&heard(&cut, 12_000, 12_000).left);
+    assert!(dull < left * 0.8 && dull > left / 50.0, "close under the cut, some of it goes: {dull} of {left}");
+
+    // What no ear would want is refused.
+    for tone in [
+        cutcraft_doc::Tone { pan: 1.5, ..Default::default() },
+        cutcraft_doc::Tone { low_cut: 5.0, ..Default::default() },
+        cutcraft_doc::Tone { high_cut: 90_000.0, ..Default::default() },
+        cutcraft_doc::Tone { low_cut: 1500.0, high_cut: 1000.0, ..Default::default() },
+        cutcraft_doc::Tone { pan: f64::NAN, ..Default::default() },
+    ] {
+        assert_eq!(set(&mut cut, tone), Err(cutcraft_doc::EditError::BadValue), "{tone:?}");
+    }
+}

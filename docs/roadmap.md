@@ -45,7 +45,8 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Sound | Roles for sorting and exporting stems | Free-text label only |
 | Sound | Meters of what is being heard, left and right | Done in the window, as peak level while playing |
 | Sound | Levels that change over time | Done: a node keeps levels at moments of it and moves evenly between them, in decibels; they survive cuts, trims and speed changes. Set from the inspector at the playhead, not drawn on the timeline. FCPXML does not keep them |
-| Sound | Effects | Not started |
+| Sound | A node's sound set to a side, and its low or high end cut away | Done (`craft-audio-dsp`): in the mix, movies and sound files, from the inspector and as an edit. Kept by OpenTimelineIO, not by FCPXML. Checked by how loud a tone comes out, not by ear |
+| Sound | Other effects: equaliser bands, compression, reverberation, noise removal | Not started |
 | Exchange | FCPXML 1.9–1.11 and OpenTimelineIO, read and written, with a note for everything not carried | Built |
 | Exchange | Edit decision lists, AAF | Not started (`craft-timeline`, `craft-aaf`) |
 | Output | A sequence written as an MP4 file, H.264 picture and AAC sound, from the window (in the background) and the command line | Built, at three qualities and at the sequence's size or narrower. The command line can write a part of the sequence; the window writes all of it. One container and one pair of codecs |

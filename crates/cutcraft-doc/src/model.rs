@@ -196,6 +196,36 @@ pub struct Take {
     pub content: Content,
 }
 
+/// How a node's sound is shaped: where it sits between left and right, and what is cut from its low and high ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tone {
+    /// −1 is all to the left, 1 all to the right, 0 as the media has it.
+    #[serde(default)]
+    pub pan: f64,
+    /// Sound below this many hertz is cut away. 0 cuts nothing.
+    #[serde(default)]
+    pub low_cut: f64,
+    /// Sound above this many hertz is cut away. 0 cuts nothing.
+    #[serde(default)]
+    pub high_cut: f64,
+}
+
+impl Tone {
+    /// The lowest and the highest a low cut may be set, in hertz.
+    pub const LOW_CUTS: std::ops::RangeInclusive<f64> = 20.0..=2000.0;
+    /// The lowest and the highest a high cut may be set, in hertz.
+    pub const HIGH_CUTS: std::ops::RangeInclusive<f64> = 500.0..=20_000.0;
+
+    /// Whether an edit may set this: each cut off or in its range, and the low cut below the high one.
+    pub fn is_valid(&self) -> bool {
+        let low = self.low_cut == 0.0 || Tone::LOW_CUTS.contains(&self.low_cut);
+        let high = self.high_cut == 0.0 || Tone::HIGH_CUTS.contains(&self.high_cut);
+        let apart = self.low_cut == 0.0 || self.high_cut == 0.0 || self.low_cut < self.high_cut;
+        (-1.0..=1.0).contains(&self.pan) && low && high && apart
+    }
+}
+
 /// How loud a node is at one moment of it. Between two the level moves evenly, in decibels; before the first and
 /// after the last it stays.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -348,6 +378,9 @@ pub struct Node {
     /// Between keyframes the picture starts gently and stops gently, where otherwise it moves evenly.
     #[serde(default)]
     pub smooth: bool,
+    /// How the node's sound is shaped.
+    #[serde(default)]
+    pub tone: Tone,
     /// The node plays its media from the end of what it plays to the start. `source_in` is still the earliest media it plays.
     #[serde(default)]
     pub backwards: bool,
@@ -467,6 +500,7 @@ impl Node {
             keyframes: Vec::new(),
             smooth: false,
             backwards: false,
+            tone: Tone::default(),
             levels: Vec::new(),
             takes: Vec::new(),
             attached: Vec::new(),
