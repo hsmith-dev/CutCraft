@@ -41,6 +41,8 @@ pub struct CutCraft {
     find: String,
     /// Whether the shelf leaves out media marked as rejected.
     hide_rejected: bool,
+    /// Whether the selected node's picture is being dragged in the preview, and a step of that has been made.
+    posing: bool,
     /// Whether the preview shows the frame under the pointer while it is over the sequence view.
     skimming: bool,
     /// The moment under the pointer, while skimming.
@@ -423,6 +425,7 @@ impl CutCraft {
             range: None,
             glances: Default::default(),
             skimming: false,
+            posing: false,
             skim: None,
             scope: None,
             choosers: Dialogs::new(Wake::none()),
@@ -1838,7 +1841,64 @@ impl CutCraft {
             let text = format!("caption: “{}”", caption.text.replace('\n', " / "));
             ui.painter().text(rect.left_bottom() + vec2(8.0, -8.0), Align2::LEFT_BOTTOM, text, FontId::proportional(13.0), visuals.text_color());
         }
-        ui.allocate_rect(whole, Sense::hover());
+        // The selected node's picture is taken hold of in the preview: dragged to move it, with Shift to size it and
+        // with Alt to turn it. A handle marks its middle.
+        let response = ui.allocate_rect(whole, Sense::click_and_drag());
+        let held = self.sequence().and_then(|sequence| {
+            let placed = sequence.placed().into_iter().find(|placed| Some(placed.node.id) == self.node)?;
+            let offset = self.playhead - placed.start;
+            let on = offset >= Tick::ZERO && offset < placed.node.duration && !placed.node.is_gap();
+            // Where the sequence's frame is in the preview, whether or not a frame of it has come yet.
+            let shape = sequence.format.width.max(1) as f32 / sequence.format.height.max(1) as f32;
+            let size = if rect.width() / rect.height().max(1.0) > shape {
+                vec2(rect.height() * shape, rect.height())
+            } else {
+                vec2(rect.width(), rect.width() / shape)
+            };
+            on.then(|| {
+                (placed.node.id, offset, placed.node.pose_at(offset), !placed.node.keyframes.is_empty(), Rect::from_center_size(rect.center(), size))
+            })
+        });
+        if let Some((id, offset, (mut placement, opacity), keyed, frame)) = held {
+            let middle = frame.center() + vec2(placement.x as f32 * frame.width(), placement.y as f32 * frame.height());
+            if frame.contains(middle) {
+                let colour = visuals.selection.stroke.color;
+                ui.painter().circle_stroke(middle, 6.0, Stroke::new(2.0, colour));
+                ui.painter().line_segment([middle - vec2(10.0, 0.0), middle + vec2(10.0, 0.0)], Stroke::new(1.0, colour));
+                ui.painter().line_segment([middle - vec2(0.0, 10.0), middle + vec2(0.0, 10.0)], Stroke::new(1.0, colour));
+            }
+            let moved = response.drag_delta();
+            if response.dragged() && moved != egui::Vec2::ZERO {
+                let (shift, alt) = ui.input(|input| (input.modifiers.shift, input.modifiers.alt));
+                if shift {
+                    // Up is larger: the frame's height doubles it.
+                    placement.scale = (placement.scale * 2f64.powf(f64::from(-moved.y / frame.height().max(1.0)))).clamp(0.05, 4.0);
+                } else if alt {
+                    placement.rotation = (placement.rotation + f64::from(moved.x / frame.width().max(1.0)) * 180.0).clamp(-180.0, 180.0);
+                } else {
+                    placement.x = (placement.x + f64::from(moved.x / frame.width().max(1.0))).clamp(-1.0, 1.0);
+                    placement.y = (placement.y + f64::from(moved.y / frame.height().max(1.0))).clamp(-1.0, 1.0);
+                }
+                let edit = if keyed {
+                    Edit::SetKeyframe { id, keyframe: Keyframe { offset, placement, opacity } }
+                } else {
+                    Edit::SetPlacement { id, placement }
+                };
+                // All of one drag is one step to undo.
+                let done = if self.posing { self.document.edit_more(self.at, edit) } else { self.document.edit(self.at, edit) };
+                self.posing |= done.is_ok();
+                self.status = match done {
+                    Ok(()) => format!(
+                        "Picture at {:+.2} across, {:+.2} down, size {:.2}, turned {:.0}°",
+                        placement.x, placement.y, placement.scale, placement.rotation
+                    ),
+                    Err(error) => error.to_string(),
+                };
+            }
+        }
+        if !response.dragged() {
+            self.posing = false;
+        }
     }
 
     /// Moves the playhead with the clock while playing, and stops at the end.
@@ -2605,6 +2665,26 @@ mod tests {
         frame(app, context, Vec::new());
     }
 
+    /// Presses at the first place, moves through the others with `modifiers` held, and lets go at the last.
+    fn drag_through(app: &mut CutCraft, context: &egui::Context, through: &[egui::Pos2], modifiers: egui::Modifiers) {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
+        let mut run = |events: Vec<egui::Event>| {
+            let events = std::iter::once(egui::Event::ModifiersChanged(modifiers)).chain(events).collect();
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut output = context.run_ui(input, |ui| app.body(ui));
+            output.textures_delta.clear();
+        };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers };
+        let (Some(first), Some(last)) = (through.first().copied(), through.last().copied()) else { return };
+        run(vec![egui::Event::PointerMoved(first)]);
+        run(vec![button(first, true)]);
+        for place in &through[1..] {
+            run(vec![egui::Event::PointerMoved(*place)]);
+        }
+        run(vec![button(last, false)]);
+        run(Vec::new());
+    }
+
     fn key(app: &mut CutCraft, context: &egui::Context, key: egui::Key, modifiers: egui::Modifiers) {
         let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
@@ -2759,6 +2839,37 @@ mod tests {
         app.running = true;
         frame(&mut app, &context, Vec::new());
         assert_eq!(app.skim, None);
+    }
+
+    /// The selected node's picture is moved by dragging it in the preview, sized with Shift, and all of one drag is
+    /// one step to undo.
+    #[test]
+    fn a_picture_is_moved_and_sized_by_dragging_it_in_the_preview() {
+        let mut app = CutCraft::open(None);
+        let context = egui::Context::default();
+        app.edit(Edit::Append { node: Node::new("Words", Content::Title { text: "Hello".into() }, Tick::from_seconds_f64(2.0)) });
+        let id = app.sequence().unwrap().spine[0].id;
+        let placement = |app: &CutCraft| app.sequence().unwrap().spine[0].placement;
+        // Where the preview is: its text says what plays, or that nothing does, at its top left.
+        frame(&mut app, &context, Vec::new());
+        let before = placement(&app);
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
+        let from = pos2(screen.center().x, 200.0);
+        // With no node selected, a drag there moves nothing.
+        drag_through(&mut app, &context, &[from, from + vec2(40.0, 10.0), from + vec2(80.0, 20.0)], egui::Modifiers::NONE);
+        assert_eq!(placement(&app), before);
+        app.node = Some(id);
+        drag_through(&mut app, &context, &[from, from + vec2(40.0, 10.0), from + vec2(80.0, 20.0)], egui::Modifiers::NONE);
+        let moved = placement(&app);
+        assert!(moved.x > before.x && moved.y > before.y && moved.scale == before.scale, "{moved:?} {}", app.status);
+        assert!(moved.x > moved.y, "further across than down, as it was dragged");
+        // One undo takes the whole drag back.
+        assert!(app.document.undo());
+        assert_eq!(placement(&app), before);
+        // With Shift, dragging up makes it larger and leaves it where it is.
+        drag_through(&mut app, &context, &[from, from + vec2(0.0, -30.0), from + vec2(0.0, -60.0)], egui::Modifiers::SHIFT);
+        let sized = placement(&app);
+        assert!(sized.scale > before.scale && (sized.x, sized.y) == (before.x, before.y), "{sized:?}");
     }
 
     /// A search is kept with its event, made again with a click, and forgotten.

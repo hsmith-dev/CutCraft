@@ -55,6 +55,17 @@ impl Document {
         out
     }
 
+    /// Applies an edit to a sequence as more of the step before it, so that one undo takes both back: for a change
+    /// made little by little, as while something is dragged. With no step before it, it is a step of its own.
+    pub fn edit_more(&mut self, at: SequenceRef, edit: Edit) -> Result<(), EditError> {
+        let steps = self.undo.len();
+        let done = self.edit(at, edit);
+        if done.is_ok() && steps > 0 && self.undo.len() > steps {
+            self.undo.pop();
+        }
+        done
+    }
+
     /// Applies an edit to a sequence, in one undoable step.
     pub fn edit(&mut self, at: SequenceRef, edit: Edit) -> Result<(), EditError> {
         let Some(event) = self.library.events.get(at.event) else { return Err(EditError::WrongPlace) };

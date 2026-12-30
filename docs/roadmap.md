@@ -30,6 +30,7 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Playback | Pictures layered from the spine up by opacity, each scaled to fit the sequence's frame | Built (`cutcraft-render`) |
 | Picture | Opacity | Built |
 | Picture | Placement in the frame, size, turn and crop per node | Built: in frames, exports, the window's inspector and edits. Not kept by FCPXML (reported); kept by OpenTimelineIO |
+| Picture | A node's picture taken hold of in the preview | Done: the selected node's picture is dragged to move it, with Shift to size it and with Alt to turn it, and a mark shows its middle; a whole drag is one step to undo, and where the node has keyframes the drag sets one at the playhead. No handles at its corners, no crop by dragging, and nothing snaps |
 | Picture | Keyframes for a node's place, size, angle and opacity | Done, moving evenly between keyframes; they survive cuts, trims and speed changes. FCPXML does not keep them |
 | Picture | Moves between keyframes that start and stop gently | Done, as one setting for the node's whole move |
 | Picture | Keyframes for crop and colour, easing chosen per keyframe, and paths that curve | Not started |
@@ -38,7 +39,7 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Picture | Exposure, contrast, saturation and warmth of a node | Done, on 8-bit pictures taken as sRGB; FCPXML does not keep them |
 | Picture | Scopes of the frame at the playhead, beside the preview: waveform, parade, histogram, vectorscope | Done (`craft-scopes`), one at a time. Checked by where each is lit, not yet by eye |
 | Picture | The colour of a node's shadows, midtones and highlights | Done: red, green and blue of each, worked as the offset, power and slope of an ASC colour decision list, set as numbers in the inspector or as an edit. No wheels to drag, and decision lists are not read or written as files yet |
-| Picture | Colour curves, looks, colour management | Not started (`craft-cms`) |
+| Picture | Colour management: media in other colour spaces than sRGB, wide range | Not started (`craft-cms`) |
 | Picture | A tone curve | Done for one curve of five points over all three colours, smooth and never turning back, set as numbers beside a drawing of it in the node's colour settings. No curve for each colour, no more points, and its points are not dragged |
 | Picture | Colour looks from look-up table files | Done: a `.cube`, `.3dl` or `.look` table is kept in an event (`craft-cms` reads it) and a node is put through it, as much as is asked, after its other colour settings. Tables of more than 33 steps are sampled down to 33; tables for colour outside 0 to 1 are refused; the picture is taken as it is stored, with no colour management around the table. Not carried by timeline documents, which say so. |
 | Picture | Effects on a node's picture | Done for seven, in any order and number up to eight: blur, mirror, flip, invert, vignette, a colour key (what is of one colour goes, however light, with a soft edge; no spill removal) and a mask (an oval or rectangle that keeps its inside or its outside, feathered; set by numbers, not drawn). Worked on the processor for every frame, so a blur slows the preview. Kept by OpenTimelineIO only. No drawn or moving masks, no stabilising or tracking, and no effects from outside |
