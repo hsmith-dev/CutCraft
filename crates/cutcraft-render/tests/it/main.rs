@@ -42,6 +42,7 @@ fn a_frame_says_what_it_could_not_show() {
         audio: None,
         keywords: Vec::new(),
         rating: Default::default(),
+        sequence: None,
     });
     let mut cut = sequence(320, 180);
     let second = Tick::from_seconds_f64(1.0);
@@ -70,6 +71,7 @@ fn with_movie() -> (Event, Sequence) {
         audio: None,
         keywords: Vec::new(),
         rating: Default::default(),
+        sequence: None,
     });
     let mut cut = sequence(320, 180);
     let media: MediaLengths = [(AssetId(1), facts.duration)].into_iter().collect();
@@ -345,4 +347,45 @@ fn each_way_in_shows_the_new_picture_differently_at_the_cut() {
     let (left, right) = at_cut(Transition::Slide);
     assert!(left == 0 && right > 0, "half way in from the right: {left}, {right}");
     assert_eq!(at_cut(Transition::Dip), (0, 0), "black between the two");
+}
+
+#[test]
+fn a_sequence_plays_inside_another_and_follows_its_changes() {
+    // Inside: the movie's first second, letters on the left and a tone. Outside: that sequence, as media.
+    let (mut event, inside) = with_movie();
+    let path = PathBuf::from(event.assets[0].path.clone().unwrap());
+    event.assets[0].audio = probe(&path).unwrap().sound.map(|(sample_rate, channels)| AudioInfo { sample_rate, channels });
+    event.sequences.push(inside);
+    let nested = event.media_of_sequence(0, AssetId(2)).unwrap();
+    assert_eq!(event.media_of_sequence(0, AssetId(3)), Some(nested), "one piece of media for one sequence");
+    assert_eq!(event.media_of_sequence(5, AssetId(3)), None);
+    let second = Tick::from_seconds_f64(1.0);
+    let mut cut = sequence(320, 180);
+    cut.apply(Edit::Append { node: Node::new("Inside", Content::Media { asset: nested, source_in: Tick::ZERO }, second) }, &event.media_lengths())
+        .unwrap();
+    let at = Tick::from_seconds_f64(0.5);
+    let mut renderer = Renderer::new();
+    let own = renderer.frame(&event, &event.sequences[0], at);
+    let seen = renderer.frame(&event, &cut, at);
+    assert!(seen.notes.is_empty(), "{:?}", seen.notes);
+    assert!(light(&seen.rgba) > 0 && seen.rgba == own.rgba, "the same frame as the sequence inside shows");
+    let heard = renderer.mix(&event, &cut, 0, 24_000);
+    let direct = renderer.mix(&event, &event.sequences[0], 0, 24_000);
+    assert!(loudness(&heard.left) > 0.0);
+    assert!((loudness(&heard.left) - loudness(&direct.left)).abs() < loudness(&direct.left) / 100.0, "and the same sound");
+
+    // A change inside shows outside, and the media is as long as the sequence now is.
+    let id = event.sequences[0].spine[0].id;
+    event.sequences[0].apply(Edit::SetEnabled { id, enabled: false }, &MediaLengths::new()).unwrap();
+    assert_eq!(light(&renderer.frame(&event, &cut, at).rgba), 0);
+    event.sequences[0].apply(Edit::Trim { id, edge: cutcraft_doc::Edge::End, delta: Tick::from_seconds_f64(-0.5) }, &MediaLengths::new()).unwrap();
+    assert_eq!(event.media_lengths()[&nested], Tick::from_seconds_f64(0.5));
+
+    // A sequence that shows itself, at the same moment, would never end: it is stopped, and said.
+    event.sequences.push(sequence(320, 180));
+    let own = event.media_of_sequence(1, AssetId(3)).unwrap();
+    let itself = Node::new("Itself", Content::Media { asset: own, source_in: Tick::ZERO }, second);
+    event.sequences[1].apply(Edit::Append { node: itself }, &MediaLengths::new()).unwrap();
+    assert!(!renderer.frame(&event, &event.sequences[1], at).notes.is_empty());
+    assert!(!renderer.mix(&event, &event.sequences[1], 0, 1000).notes.is_empty());
 }

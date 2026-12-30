@@ -58,7 +58,7 @@ impl Document {
     /// Applies an edit to a sequence, in one undoable step.
     pub fn edit(&mut self, at: SequenceRef, edit: Edit) -> Result<(), EditError> {
         let Some(event) = self.library.events.get(at.event) else { return Err(EditError::WrongPlace) };
-        let media: MediaLengths = event.assets.iter().map(|asset| (asset.id, asset.duration)).collect();
+        let media: MediaLengths = event.media_lengths();
         self.change(|library| match library.events.get_mut(at.event).and_then(|event| event.sequences.get_mut(at.sequence)) {
             Some(sequence) => sequence.apply(edit, &media),
             None => Err(EditError::WrongPlace),

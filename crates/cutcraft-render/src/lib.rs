@@ -44,7 +44,13 @@ pub struct Renderer {
     titles: HashMap<NodeId, Title>,
     /// The decoded sound of files by path, or why a file has none to give.
     sounds: HashMap<String, Result<Sound, String>>,
+    /// What draws and mixes the sequences used as media inside the one this draws.
+    inner: Option<Box<Renderer>>,
 }
+
+/// How many sequences deep one may be inside another. A sequence that is, by some way round, inside itself is
+/// stopped here.
+const DEPTH: usize = 6;
 
 /// A title as it was last drawn.
 #[derive(Default)]
@@ -206,6 +212,10 @@ impl Renderer {
     /// [`Renderer::frame`] made smaller, in the sequence's shape, so that it is at most `wide` pixels wide: for a
     /// preview, which needs no more pixels than it has room to show.
     pub fn frame_within(&mut self, event: &Event, sequence: &Sequence, time: Tick, wide: u32) -> Frame {
+        self.frame_inside(event, sequence, time, wide, 0)
+    }
+
+    fn frame_inside(&mut self, event: &Event, sequence: &Sequence, time: Tick, wide: u32, depth: usize) -> Frame {
         let full = (sequence.format.width.clamp(2, MAX_SIDE), sequence.format.height.clamp(2, MAX_SIDE));
         let width = full.0.min(wide.max(2));
         let height = ((u64::from(full.1) * u64::from(width) / u64::from(full.0)) as u32).max(2);
@@ -254,6 +264,17 @@ impl Renderer {
                     if asset.video.is_none() {
                         continue;
                     }
+                    if let Some(index) = asset.sequence {
+                        let Some(inside) = event.sequences.get(index).filter(|_| depth < DEPTH) else {
+                            frame.notes.push(format!("\"{}\" is a sequence that is missing, or that is inside itself", node.name));
+                            continue;
+                        };
+                        let at = (*source_in + node.source_of(time - span.start)).max(Tick::ZERO);
+                        let drawn = self.inner.get_or_insert_default().frame_inside(event, inside, at, width, depth + 1);
+                        frame.notes.extend(drawn.notes);
+                        lay(&mut frame, &Picture { width: drawn.width, height: drawn.height, rgba: drawn.rgba }, Size::Fit, look);
+                        continue;
+                    }
                     let Some(path) = &asset.path else {
                         frame.notes.push(format!("\"{}\" has no file", node.name));
                         continue;
@@ -281,6 +302,10 @@ impl Renderer {
 impl Renderer {
     /// The sound of `sequence` for `frames` samples from sample `start`, at the sequence's sample rate.
     pub fn mix(&mut self, event: &Event, sequence: &Sequence, start: u64, frames: usize) -> Mix {
+        self.mix_inside(event, sequence, start, frames, 0)
+    }
+
+    fn mix_inside(&mut self, event: &Event, sequence: &Sequence, start: u64, frames: usize, depth: usize) -> Mix {
         let rate = sequence.format.sample_rate.max(1);
         let mut mix = Mix { sample_rate: rate, left: vec![0.0; frames], right: vec![0.0; frames], notes: Vec::new() };
         let seconds = |sample: u64| sample as f64 / f64::from(rate);
@@ -297,22 +322,41 @@ impl Renderer {
             if asset.audio.is_none() {
                 continue;
             }
-            let Some(path) = &asset.path else {
-                mix.notes.push(format!("\"{}\" has no file", node.name));
-                continue;
-            };
-            let sound = self.sounds.entry(path.clone()).or_insert_with(|| cutcraft_media::sound(Path::new(path)).map_err(|error| error.to_string()));
-            let sound = match sound {
-                Ok(sound) => sound,
-                Err(error) => {
-                    mix.notes.push(format!("{path}: {error}"));
+            let inside;
+            // The samples to read, how many there are to a second, and which of them the first one is.
+            let (left, right, step, first): (&[f32], &[f32], f64, f64) = if let Some(index) = asset.sequence {
+                let Some(within) = event.sequences.get(index).filter(|_| depth < DEPTH) else {
+                    mix.notes.push(format!("\"{}\" is a sequence that is missing, or that is inside itself", node.name));
                     continue;
+                };
+                // The stretch of the sequence inside that this block hears, mixed at its own rate.
+                let step = f64::from(within.format.sample_rate.max(1));
+                let at = |time: f64| (source_in.seconds() + (time - node_start) * node.speed).max(0.0);
+                let (early, late) = (at(from.max(node_from)), at(until.min(node_until)));
+                let first = (early * step).floor() as u64;
+                let count = ((late - early).max(0.0) * step).ceil() as usize + 3;
+                inside = self.inner.get_or_insert_default().mix_inside(event, within, first, count, depth + 1);
+                mix.notes.extend(inside.notes.iter().cloned());
+                (&inside.left, &inside.right, step, first as f64)
+            } else {
+                let Some(path) = &asset.path else {
+                    mix.notes.push(format!("\"{}\" has no file", node.name));
+                    continue;
+                };
+                let sound =
+                    self.sounds.entry(path.clone()).or_insert_with(|| cutcraft_media::sound(Path::new(path)).map_err(|error| error.to_string()));
+                match sound {
+                    Ok(sound) => {
+                        let left = &sound.channels[0];
+                        (left, sound.channels.get(1).unwrap_or(left), f64::from(sound.sample_rate), 0.0)
+                    }
+                    Err(error) => {
+                        mix.notes.push(format!("{path}: {error}"));
+                        continue;
+                    }
                 }
             };
             let gain = 10f64.powf(node.gain_db / 20.0) as f32;
-            let left = &sound.channels[0];
-            let right = sound.channels.get(1).unwrap_or(left);
-            let step = f64::from(sound.sample_rate);
             for at in 0..frames {
                 let time = seconds(start + at as u64);
                 if time < node_from || time >= node_until {
@@ -320,7 +364,7 @@ impl Renderer {
                 }
                 // Where this moment is in the file, between two of its samples.
                 // A node at another speed plays its sound higher or lower with it.
-                let position = ((source_in.seconds() + (time - node_start) * node.speed) * step).max(0.0);
+                let position = ((source_in.seconds() + (time - node_start) * node.speed) * step - first).max(0.0);
                 let level = span.levels_at(time).map_or(0.0, |(_, sound)| sound) as f32;
                 let index = position.floor() as usize;
                 let part = (position - position.floor()) as f32;

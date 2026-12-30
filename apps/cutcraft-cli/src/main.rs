@@ -47,6 +47,14 @@ enum Command {
         #[arg(long, default_value = "24")]
         rate: String,
     },
+    /// Make a sequence usable as media in the other sequences of its event, and print the media's number.
+    Nest {
+        library: PathBuf,
+        /// The sequence, by its place in the event.
+        sequence: usize,
+        #[arg(long, default_value_t = 0)]
+        event: usize,
+    },
     /// Add a media file to an event. An MP4 or QuickTime file is read for its length, picture and sound.
     /// With `--seconds`, the file is not opened and the media is as described.
     AddMedia {
@@ -190,6 +198,14 @@ fn run(cli: Cli) -> Result<(), String> {
             loaded.events.push(Event::new(name));
             write(&library, &loaded)
         }
+        Command::Nest { library, sequence, event } => {
+            let mut loaded = read(&library)?;
+            let id = loaded.take_asset_id();
+            let Some(into) = loaded.events.get_mut(event) else { return Err(format!("the library has no event {event}")) };
+            let Some(id) = into.media_of_sequence(sequence, id) else { return Err(format!("event {event} has no sequence {sequence}")) };
+            println!("media {}", id.0);
+            write(&library, &loaded)
+        }
         Command::AddSequence { library, name, event, width, height, rate: frames } => {
             let mut loaded = read(&library)?;
             let format = Format { width, height, rate: rate(&frames)?, ..Format::default() };
@@ -228,7 +244,17 @@ fn run(cli: Cli) -> Result<(), String> {
             let id = loaded.take_asset_id();
             let name = Path::new(&path).file_name().and_then(|name| name.to_str()).unwrap_or(&path).to_string();
             let Some(into) = loaded.events.get_mut(event) else { return Err(format!("the library has no event {event}")) };
-            into.assets.push(Asset { id, name, path: Some(path), duration, video, audio, keywords: Vec::new(), rating: Default::default() });
+            into.assets.push(Asset {
+                id,
+                name,
+                path: Some(path),
+                duration,
+                video,
+                audio,
+                keywords: Vec::new(),
+                rating: Default::default(),
+                sequence: None,
+            });
             println!("media {}", id.0);
             write(&library, &loaded)
         }

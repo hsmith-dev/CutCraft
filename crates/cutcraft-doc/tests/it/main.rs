@@ -171,6 +171,7 @@ fn library() -> Library {
         audio: Some(AudioInfo { sample_rate: 48_000, channels: 2 }),
         keywords: Vec::new(),
         rating: Default::default(),
+        sequence: None,
     });
     let mut sequence = three();
     sequence.apply(Edit::Lift { id: id(&sequence, "B") }, &media()).unwrap();

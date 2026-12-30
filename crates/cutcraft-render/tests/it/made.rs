@@ -63,6 +63,7 @@ fn make() -> PathBuf {
         audio: facts.sound.map(|(sample_rate, channels)| AudioInfo { sample_rate, channels }),
         keywords: Vec::new(),
         rating: Default::default(),
+        sequence: None,
     });
     let media: MediaLengths = [(AssetId(1), facts.duration)].into_iter().collect();
     let mut cut = Sequence::new("Made", Format { width: 320, height: 180, rate: FrameRate::FPS_24, sample_rate: 48_000 });

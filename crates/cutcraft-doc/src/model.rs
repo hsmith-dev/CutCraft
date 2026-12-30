@@ -58,6 +58,10 @@ pub struct Asset {
     pub keywords: Vec<String>,
     #[serde(default)]
     pub rating: Rating,
+    /// The sequence of the same event, by its place among them, that this media is: a sequence used inside
+    /// another. Such media has no file, and is as long as the sequence is.
+    #[serde(default)]
+    pub sequence: Option<usize>,
 }
 
 /// The picture and sound a sequence is made in.
@@ -590,6 +594,33 @@ impl Event {
 
     pub fn asset(&self, id: AssetId) -> Option<&Asset> {
         self.assets.iter().find(|asset| asset.id == id)
+    }
+
+    /// How long each piece of media is. A sequence used as media is as long as it is now.
+    pub fn media_lengths(&self) -> std::collections::BTreeMap<AssetId, Tick> {
+        let length = |asset: &Asset| asset.sequence.and_then(|index| self.sequences.get(index)).map_or(asset.duration, Sequence::duration);
+        self.assets.iter().map(|asset| (asset.id, length(asset))).collect()
+    }
+
+    /// Media that is the sequence at `index`, made if the event has none yet. `None` if there is no such sequence.
+    pub fn media_of_sequence(&mut self, index: usize, id: AssetId) -> Option<AssetId> {
+        if let Some(asset) = self.assets.iter().find(|asset| asset.sequence == Some(index)) {
+            return Some(asset.id);
+        }
+        let sequence = self.sequences.get(index)?;
+        let format = sequence.format;
+        self.assets.push(Asset {
+            id,
+            name: sequence.name.clone(),
+            path: None,
+            duration: sequence.duration(),
+            video: Some(VideoInfo { width: format.width, height: format.height, rate: format.rate }),
+            audio: Some(AudioInfo { sample_rate: format.sample_rate, channels: 2 }),
+            keywords: Vec::new(),
+            rating: Rating::default(),
+            sequence: Some(index),
+        });
+        Some(id)
     }
 }
 

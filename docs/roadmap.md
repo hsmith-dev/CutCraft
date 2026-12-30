@@ -18,7 +18,8 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Sequence | Slide edits, three-point edits from marked ranges | Not started |
 | Sequence | Unlimited undo and redo | Built (200 steps) |
 | Sequence | Markers on nodes | Done: added at the playhead (M), shown in the timeline, listed and removed in the inspector. Not yet renamed in the window |
-| Sequence | Nested sequences, alternate takes in one node, grouped camera angles | Not started |
+| Sequence | A sequence used as media inside another of its event | Done: picture and sound, following the changes made inside. It is named by its place in the event, and timeline documents carry it as media without a file |
+| Sequence | Alternate takes in one node, grouped camera angles | Not started |
 | Sequence | Secondary rows of attached nodes that ripple among themselves | Not started |
 | Playback | The frame at the playhead, from H.264, HEVC and ProRes in MP4 and QuickTime files | Built: rendered on the interface thread at the preview's size |
 | Playback | Play and pause | Built. Frames are made off the window's thread, and a frame that comes too late is skipped; no frame cache yet (`craft-timeline`'s clock and frame server) |

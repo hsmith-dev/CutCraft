@@ -328,13 +328,37 @@ impl CutCraft {
     }
 
     /// A node of the selected media, two seconds long or the media's length when shorter.
+    /// Makes the sequence at `at` media of its event, and selects that media.
+    fn nest(&mut self, at: SequenceRef) {
+        let made = self.document.change(|library| {
+            let id = library.take_asset_id();
+            library.events.get_mut(at.event)?.media_of_sequence(at.sequence, id)
+        });
+        if let Some(id) = made {
+            self.asset = Some(id);
+            self.status = "The sequence is on the shelf as media: open another sequence and append it.".into();
+        }
+    }
+
     fn node_of_selected_media(&mut self) -> Option<Node> {
         let event = self.document.library().events.get(self.at.event)?;
         let Some(asset) = self.asset.and_then(|id| event.asset(id)) else {
             self.status = "Select media on the shelf first.".into();
             return None;
         };
-        let length = asset.duration.min(Tick::from_seconds_f64(2.0));
+        if asset.sequence == Some(self.at.sequence) {
+            self.status = "A sequence cannot be put inside itself.".into();
+            return None;
+        }
+        // A sequence goes in whole; of other media, the first two seconds.
+        let length = match asset.sequence.and_then(|index| event.sequences.get(index)) {
+            Some(sequence) => sequence.duration(),
+            None => asset.duration.min(Tick::from_seconds_f64(2.0)),
+        };
+        if length <= Tick::ZERO {
+            self.status = format!("{} is empty.", asset.name);
+            return None;
+        }
         Some(Node::new(asset.name.clone(), Content::Media { asset: asset.id, source_in: Tick::ZERO }, length))
     }
 
@@ -361,6 +385,7 @@ impl CutCraft {
                 audio: facts.sound.map(|(sample_rate, channels)| AudioInfo { sample_rate, channels }),
                 keywords: Vec::new(),
                 rating: Default::default(),
+                sequence: None,
             });
             Some(id)
         });
@@ -577,21 +602,36 @@ impl CutCraft {
             self.add_media_at(&path);
         }
         let library = self.document.library().clone();
+        let mut nested: Option<SequenceRef> = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (event_index, event) in library.events.iter().enumerate() {
+                let lengths = event.media_lengths();
                 egui::CollapsingHeader::new(&event.name).id_salt(("event", event_index)).default_open(true).show(ui, |ui| {
                     for (index, sequence) in event.sequences.iter().enumerate() {
                         let here = SequenceRef { event: event_index, sequence: index };
-                        if ui.selectable_label(self.at == here, format!("▤ {}", sequence.name)).clicked() {
-                            self.at = here;
-                            self.node = None;
-                            self.playhead = Tick::ZERO;
-                        }
+                        ui.horizontal(|ui| {
+                            if ui.selectable_label(self.at == here, format!("▤ {}", sequence.name)).clicked() {
+                                self.at = here;
+                                self.node = None;
+                                self.playhead = Tick::ZERO;
+                            }
+                            let nest = ui.small_button("as media").on_hover_text("Use this sequence as media in the event's other sequences");
+                            if nest.clicked() {
+                                nested = Some(here);
+                            }
+                        });
                     }
                     for asset in &event.assets {
-                        let kind = if asset.video.is_some() { "▶" } else { "♪" };
+                        let kind = if asset.sequence.is_some() {
+                            "▤ in"
+                        } else if asset.video.is_some() {
+                            "▶"
+                        } else {
+                            "♪"
+                        };
                         let chosen = self.at.event == event_index && self.asset == Some(asset.id);
-                        if ui.selectable_label(chosen, format!("{kind} {}  {:.1} s", asset.name, asset.duration.seconds())).clicked() {
+                        let length = lengths.get(&asset.id).copied().unwrap_or(asset.duration).seconds();
+                        if ui.selectable_label(chosen, format!("{kind} {}  {length:.1} s", asset.name)).clicked() {
                             self.asset = Some(asset.id);
                         }
                     }
@@ -606,6 +646,9 @@ impl CutCraft {
                 });
             }
         });
+        if let Some(at) = nested {
+            self.nest(at);
+        }
     }
 
     fn inspector(&mut self, ui: &mut Ui) {

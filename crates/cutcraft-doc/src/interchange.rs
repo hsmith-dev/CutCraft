@@ -384,6 +384,7 @@ pub fn from_tracks(imported: &Imported, name: &str, library: &mut Library, repor
             audio: media.info.audio().map(|audio| AudioInfo { sample_rate: audio.sample_rate, channels: audio.channels }),
             keywords: Vec::new(),
             rating: Default::default(),
+            sequence: None,
         });
     }
     let unbounded = MediaLengths::new();
