@@ -976,13 +976,19 @@ impl CutCraft {
             if ui.button("Add marker").on_hover_text("Mark the playhead (M)").clicked() {
                 self.mark();
             }
-            for marker in &node.markers {
-                let remove = ui.small_button(format!("{} at {:.2} s ✕", marker.name, marker.offset.seconds())).on_hover_text("Remove this marker");
+        });
+        for marker in &node.markers {
+            ui.horizontal(|ui| {
+                let mut name = marker.name.clone();
+                if ui.add(egui::TextEdit::singleline(&mut name).desired_width(120.0).hint_text("Marker")).changed() {
+                    self.edit(Edit::AddMarker { id, offset: marker.offset, name });
+                }
+                let remove = ui.small_button(format!("{:.2} s ✕", marker.offset.seconds())).on_hover_text("Remove this marker");
                 if remove.clicked() {
                     self.edit(Edit::RemoveMarker { id, offset: marker.offset });
                 }
-            }
-        });
+            });
+        }
         ui.label(format!("Length {:.2} s", node.duration.seconds()));
         let frame = self.sequence().map_or(Tick(1), |sequence| sequence.format.rate.frame_duration());
         ui.horizontal(|ui| {
@@ -1737,6 +1743,10 @@ mod tests {
         let marked = &app.sequence().unwrap().spine[1];
         assert_eq!(marked.markers.iter().map(|marker| marker.offset).collect::<Vec<_>>(), [Tick::from_seconds_f64(0.5)], "{}", app.status);
         let (id, offset) = (marked.id, marked.markers[0].offset);
+        // A marker added where one is renames it.
+        app.edit(Edit::AddMarker { id, offset, name: "The turn".into() });
+        let names: Vec<_> = app.sequence().unwrap().spine[1].markers.iter().map(|marker| marker.name.clone()).collect();
+        assert_eq!(names, ["The turn"], "{}", app.status);
         app.edit(Edit::RemoveMarker { id, offset });
         assert!(app.sequence().unwrap().spine[1].markers.is_empty(), "{}", app.status);
     }

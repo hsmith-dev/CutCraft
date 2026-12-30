@@ -18,7 +18,7 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Sequence | A marked part of media put into the sequence | Done in the window: the chosen media's From and To on the shelf say what Append, Insert, Overwrite and Attach put in. Typed or dragged as numbers, not marked while watching the media |
 | Sequence | Slide edits, edits that fill a marked stretch of the sequence | Not started |
 | Sequence | Unlimited undo and redo | Built (200 steps) |
-| Sequence | Markers on nodes | Done: added at the playhead (M), shown in the timeline, listed and removed in the inspector. Not yet renamed in the window |
+| Sequence | Markers on nodes | Done: added at the playhead (M), shown in the timeline, named, listed and removed in the inspector |
 | Sequence | A sequence used as media inside another of its event | Done: picture and sound, following the changes made inside. It is named by its place in the event, and timeline documents carry it as media without a file |
 | Sequence | Alternate takes in one node | Done: a node keeps other media or titles as takes and shows the one chosen, keeping its place and settings. Timeline documents keep only the take shown, with a note |
 | Sequence | Grouped camera angles | Not started |

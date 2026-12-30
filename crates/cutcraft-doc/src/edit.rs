@@ -820,7 +820,13 @@ impl Sequence {
                 if offset < Tick::ZERO || offset >= node.duration {
                     return Err(EditError::BadTime);
                 }
-                node.markers.push(Marker { offset, name });
+                // A marker already at that moment takes the name: there is one marker to a moment.
+                let marker = Marker { offset, name };
+                if node.markers.contains(&marker) {
+                    return Err(EditError::NothingToDo);
+                }
+                node.markers.retain(|other| other.offset != offset);
+                node.markers.push(marker);
                 node.markers.sort_by_key(|marker| marker.offset);
             }
         }
