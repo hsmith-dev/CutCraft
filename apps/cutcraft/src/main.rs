@@ -4,6 +4,7 @@
 
 mod app;
 mod cache;
+mod glance;
 /// The media the trials make for themselves.
 #[cfg(test)]
 #[path = "../../../crates/cutcraft-render/tests/it/made.rs"]

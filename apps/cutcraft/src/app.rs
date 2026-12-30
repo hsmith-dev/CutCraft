@@ -41,6 +41,8 @@ pub struct CutCraft {
     find: String,
     /// Whether the shelf leaves out media marked as rejected.
     hide_rejected: bool,
+    /// The small pictures and sound shapes the timeline's nodes show.
+    glances: crate::glance::Glances,
     /// The stretch of the sequence that is marked, from and to: what Delete takes away and what a movie is made of.
     range: Option<(Tick, Tick)>,
     /// The media picked on the shelf to group as angles, in the order picked.
@@ -395,6 +397,7 @@ impl CutCraft {
             keywords: None,
             grouping: Vec::new(),
             range: None,
+            glances: Default::default(),
             scope: None,
             choosers: Dialogs::new(Wake::none()),
         }
@@ -1549,6 +1552,8 @@ impl CutCraft {
             ui.label("The event has no sequence. Add one on the shelf.");
             return;
         };
+        let event = self.document.library().events.get(self.at.event).cloned();
+        self.glances.take(ui.ctx());
         let placed = sequence.placed();
         let top = placed.iter().map(|placed| placed.lane).max().unwrap_or(0).max(1);
         let bottom = placed.iter().map(|placed| placed.lane).min().unwrap_or(0).min(-1);
@@ -1628,8 +1633,48 @@ impl CutCraft {
                     _ => "",
                 };
                 let text = if chosen { visuals.selection.stroke.color } else { visuals.text_color() };
+                // What the node's media looks and sounds like: a small picture of where it starts, and its sound's shape.
+                let mut name_from = 5.0;
+                let file = match (&node.content, &event) {
+                    (Content::Media { asset, source_in }, Some(event)) if !node.held || placed.lane >= 0 => {
+                        event.played(*asset, node.angle).and_then(|(media, later)| Some((media, media.path.clone()?, *source_in + later)))
+                    }
+                    _ => None,
+                };
+                let inside = painter.with_clip_rect(body.shrink(1.0).intersect(ui.clip_rect()));
+                if let Some((media, path, source_in)) = &file {
+                    let frame = sequence.format.rate.frame_duration();
+                    if media.audio.is_some()
+                        && !node.held
+                        && let Some(shape) = self.glances.peaks(path, ui.ctx())
+                    {
+                        // One line for each point across the part of the node in view, as tall as the sound is loud there.
+                        let view = body.intersect(ui.clip_rect());
+                        let (middle, most) = (body.center().y, body.height() / 2.0 - 2.0);
+                        let mut x = view.left().floor();
+                        while x < view.right() {
+                            let played = Tick::from_seconds_f64(f64::from((x - body.left()) / zoom).max(0.0));
+                            let at = (*source_in + node.media_at(played, frame)).seconds().max(0.0);
+                            let loud = shape.get((at * crate::glance::PER_SECOND as f64) as usize).copied().unwrap_or(0.0);
+                            let half = (loud * most).max(0.5);
+                            inside.line_segment([pos2(x, middle - half), pos2(x, middle + half)], Stroke::new(1.0, text.gamma_multiply(0.35)));
+                            x += 1.0;
+                        }
+                    }
+                    if media.video.is_some() && placed.lane >= 0 {
+                        let first = *source_in + node.media_at(Tick::ZERO, frame);
+                        if let Some(picture) = self.glances.picture(path, first, ui.ctx()) {
+                            let size = picture.size_vec2();
+                            let tall = body.height() - 4.0;
+                            let wide = (size.x * tall / size.y.max(1.0)).min(body.width() / 2.0);
+                            let place = Rect::from_min_size(body.left_top() + vec2(2.0, 2.0), vec2(wide, tall));
+                            inside.image(picture.id(), place, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+                            name_from += wide + 2.0;
+                        }
+                    }
+                }
                 painter.with_clip_rect(body.shrink(3.0)).text(
-                    body.left_center() + vec2(5.0, 0.0),
+                    body.left_center() + vec2(name_from, 0.0),
                     Align2::LEFT_CENTER,
                     // A node at another speed says so after its name.
                     if node.speed == 1.0 { format!("{mark}{}", node.name) } else { format!("{mark}{} ×{}", node.name, node.speed) },
@@ -2192,6 +2237,27 @@ mod tests {
         assert_eq!(names, ["The turn"], "{}", app.status);
         app.edit(Edit::RemoveMarker { id, offset });
         assert!(app.sequence().unwrap().spine[1].markers.is_empty(), "{}", app.status);
+    }
+
+    /// A node of a movie in the sequence view gets its small picture and the shape of its sound, without being asked.
+    #[test]
+    fn a_movie_s_node_shows_its_picture_and_the_shape_of_its_sound() {
+        let mut app = CutCraft::open(None);
+        app.add_media_at(&made::movie().display().to_string());
+        let asset = app.document.library().events[0].assets[0].clone();
+        assert!(asset.video.is_some() && asset.audio.is_some(), "{}", app.status);
+        let node = Node::new("Movie", Content::Media { asset: asset.id, source_in: Tick::ZERO }, Tick::from_seconds_f64(1.0));
+        app.edit(Edit::Append { node });
+        let context = egui::Context::default();
+        let waited = std::time::Instant::now();
+        while app.glances.ready() != (1, 1) {
+            assert!(waited.elapsed() < std::time::Duration::from_secs(60), "they never came: {:?}", app.glances.ready());
+            frame(&mut app, &context, Vec::new());
+            std::thread::yield_now();
+        }
+        // More frames ask for nothing more.
+        frame(&mut app, &context, Vec::new());
+        assert_eq!(app.glances.ready(), (1, 1));
     }
 
     /// A stretch marked with I and O is what Delete takes away, and the comma and full stop slide the chosen node.
