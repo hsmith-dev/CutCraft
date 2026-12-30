@@ -40,7 +40,8 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Picture | Titles | Text drawn in frames and exports, in a chosen colour, set left, centred or right, with a dark plate behind if wanted; placed and sized like any picture. One built-in font (Ubuntu Light), no shaping, so joining and right-to-left scripts do not set correctly; characters the font lacks are left out and reported. No choice of font, weight, outline or shadow. Not carried by FCPXML, with a note |
 | Picture | A node's media played faster or slower, at one speed | Done, from a twentieth to twenty times; frames are repeated or skipped, not blended, and sound goes higher or lower with the speed |
 | Picture | A node's media played backwards | Done: the same media in the same time from its end to its start, picture and sound, through cuts, trims, rolls and dissolves, and kept by both timeline documents. Checked by frames and by sound in trials, not yet by eye or ear |
-| Picture | Speed that changes within a node, freeze frames | Not started; a held frame in a document read plays on, with a note |
+| Picture | A frame held still | Done: the frame the spine shows at a moment is held for as long as wanted, in silence, as a node of its own that trims without limit and slips to another frame; kept by both timeline documents. Held from the window at the playhead, for two seconds to start with |
+| Picture | Speed that changes within a node | Not started |
 | Sound | The sound of MP4, QuickTime, WAV, AIFF and MP3 media mixed to two channels at the sequence's rate, with gain per node | Built for export (`cutcraft-render`); a file's sound is decoded whole into memory, two hours at most |
 | Sound | Roles for sorting and exporting stems | Free-text label only |
 | Sound | Meters of what is being heard, left and right | Done in the window, as peak level while playing |

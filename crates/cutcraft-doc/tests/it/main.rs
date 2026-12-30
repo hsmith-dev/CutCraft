@@ -576,3 +576,46 @@ fn media_is_marked_and_found_by_its_name_and_keywords() {
     let read = Library::from_json(&library.to_json().unwrap()).unwrap();
     assert_eq!(read.events[0].assets[0], library.events[0].assets[0]);
 }
+
+#[test]
+fn a_held_frame_goes_in_at_a_cut_and_lasts_as_long_as_it_is_asked_to() {
+    let mut sequence = three();
+    let before = sequence.duration();
+    let c = id(&sequence, "C");
+    // Twelve frames into B, which plays its media from frame 100.
+    sequence.apply(Edit::Freeze { at: frames(60), duration: frames(24) }, &media()).unwrap();
+    assert_eq!(sequence.duration(), before + frames(24));
+    assert_eq!(sequence.start_of_node(c).unwrap(), frames(120), "what comes after follows");
+    let held = sequence.spine.iter().find(|node| node.held).unwrap().clone();
+    assert_eq!((sequence.start_of_node(held.id).unwrap(), held.duration), (frames(60), frames(24)));
+    let Content::Media { source_in, .. } = held.content else { panic!() };
+    assert_eq!(source_in, frames(112), "the frame that was showing there");
+    assert_eq!(held.media_at(frames(20), frames(1)), Tick::ZERO, "and it stays on it");
+    // It has no end of media to stop at, and trimming its start does not change the frame.
+    sequence.apply(Edit::Trim { id: held.id, edge: Edge::End, delta: frames(5000) }, &media()).unwrap();
+    sequence.apply(Edit::Trim { id: held.id, edge: Edge::Start, delta: frames(10) }, &media()).unwrap();
+    let longer = sequence.node(held.id).unwrap();
+    assert_eq!((longer.duration, &longer.content), (frames(5014), &held.content));
+    // Slipping it holds another frame; it has no speed to change.
+    sequence.apply(Edit::Slip { id: held.id, delta: frames(5000) }, &media()).unwrap();
+    let Content::Media { source_in, .. } = sequence.node(held.id).unwrap().content else { panic!() };
+    assert_eq!(source_in, frames(999), "the media's last frame at the latest");
+    assert_eq!(sequence.apply(Edit::SetSpeed { id: held.id, speed: 2.0 }, &media()), Err(EditError::NotMedia));
+    // Only media can be held, and for a frame at least.
+    assert_eq!(sequence.apply(Edit::Freeze { at: frames(60), duration: Tick::ZERO }, &media()), Err(EditError::BadValue));
+    assert_eq!(sequence.apply(Edit::Freeze { at: frames(900_000), duration: frames(24) }, &media()), Err(EditError::WrongPlace));
+
+    // Documents keep which frame is held, and that it is.
+    let mut event = Event::new("Event");
+    event.assets.push(library().events[0].assets[0].clone());
+    for document in [Doc::Fcpxml, Doc::Otio] {
+        let mut report = Report::default();
+        let text = interchange::write(&event, &sequence, document, &mut report).unwrap();
+        let read = interchange::read(&text, document, "Read", &mut Library::new("Read"), &mut report).unwrap();
+        let got: Vec<_> = read.sequences[0].spine.iter().map(|node| (node.held, node.duration)).collect();
+        assert_eq!(got, sequence.spine.iter().map(|node| (node.held, node.duration)).collect::<Vec<_>>(), "{document:?}");
+        let back = read.sequences[0].spine.iter().find(|node| node.held).unwrap();
+        let Content::Media { source_in, .. } = back.content else { panic!() };
+        assert_eq!(source_in, frames(999), "{document:?}");
+    }
+}

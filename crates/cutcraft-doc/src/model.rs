@@ -378,6 +378,9 @@ pub struct Node {
     /// Between keyframes the picture starts gently and stops gently, where otherwise it moves evenly.
     #[serde(default)]
     pub smooth: bool,
+    /// The node shows one frame of its media, the one at `source_in`, for as long as it lasts, and is silent.
+    #[serde(default)]
+    pub held: bool,
     /// How the node's sound is shaped.
     #[serde(default)]
     pub tone: Tone,
@@ -411,7 +414,13 @@ impl Node {
     /// How far past `source_in` the media is that the node plays `played` after its start. `frame` is one frame of the
     /// sequence: a node playing backwards starts on the last frame of what it plays.
     pub fn media_at(&self, played: Tick, frame: Tick) -> Tick {
-        if self.backwards { self.source_of(self.duration - frame - played) } else { self.source_of(played) }
+        if self.held {
+            Tick::ZERO
+        } else if self.backwards {
+            self.source_of(self.duration - frame - played)
+        } else {
+            self.source_of(played)
+        }
     }
 
     /// How long the node takes to play `source` of its media.
@@ -500,6 +509,7 @@ impl Node {
             keyframes: Vec::new(),
             smooth: false,
             backwards: false,
+            held: false,
             tone: Tone::default(),
             levels: Vec::new(),
             takes: Vec::new(),

@@ -162,7 +162,7 @@ fn track_item(project: &mut Project, item: ItemId, kind: TrackKind, node: &Node,
             })
             .collect(),
         gain_db: node.gain_db,
-        frame_hold: None,
+        frame_hold: node.held.then_some(source_in),
         scale_to_frame: false,
         source_channels: Vec::new(),
         ext: extra_of(node),
@@ -349,10 +349,12 @@ fn node_of(project: &Project, clip: &TrackItem, assets: &BTreeMap<ItemId, AssetI
             }
         },
     };
-    if clip.frame_hold.is_some() {
-        report.warn(format!("\"{}\" holds one frame, which CutCraft does not do yet: it plays on", clip.name));
-    }
     let mut node = Node::new(clip.name.clone(), content, clip.duration);
+    if let (Some(held), Content::Media { source_in, .. }) = (clip.frame_hold, &mut node.content) {
+        // Where the document says which frame is held, in the clip's own time, it is that far from the clip's start.
+        *source_in = (*source_in + (held - clip.source_in)).max(Tick::ZERO);
+        node.held = true;
+    }
     node.enabled = clip.enabled;
     node.gain_db = if clip.gain_db.is_finite() { clip.gain_db.clamp(-96.0, 24.0) } else { 0.0 };
     node.opacity = param(clip, OPACITY, "opacity").and_then(|param| param.value.as_f64()).map_or(1.0, |percent| (percent / 100.0).clamp(0.0, 1.0));

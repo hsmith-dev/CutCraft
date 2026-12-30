@@ -57,6 +57,12 @@ pub enum Edit {
         at: Tick,
         all: bool,
     },
+    /// Hold the frame the spine shows at `at` for `duration`: the node there is cut, and a node showing that one
+    /// frame, in silence, goes in at the cut. Everything after follows.
+    Freeze {
+        at: Tick,
+        duration: Tick,
+    },
     /// Move one edge of a node by `delta` (positive is later). On the spine, everything after it follows.
     Trim {
         id: NodeId,
@@ -241,7 +247,7 @@ impl std::fmt::Display for EditError {
             EditError::WrongPlace => write!(f, "that edit does not apply to a node in this place"),
             EditError::NothingToDo => write!(f, "there is nothing there to change"),
             EditError::BadValue => write!(f, "the value is out of range"),
-            EditError::NotMedia => write!(f, "the node is not media"),
+            EditError::NotMedia => write!(f, "that edit is for a node that plays media"),
             EditError::NoSpare => write!(f, "the media has too little to spare past the cut for a dissolve that long"),
         }
     }
@@ -347,6 +353,10 @@ impl Sequence {
     /// nothing limits it. A node playing backwards has the end of its media before its start.
     fn play_room(node: &Node, media: &MediaLengths) -> (Option<Tick>, Option<Tick>) {
         let Content::Media { source_in, .. } = &node.content else { return (None, None) };
+        if node.held {
+            // One frame lasts as long as it is asked to.
+            return (None, None);
+        }
         let (before, after) = (Some(*source_in), Self::media_room(node, media).map(|(_, tail)| tail));
         if node.backwards { (after, before) } else { (before, after) }
     }
@@ -371,6 +381,23 @@ impl Sequence {
                 self.pad_to(at);
                 let index = self.split_spine(at);
                 self.spine.insert(index, node);
+            }
+            Edit::Freeze { at, duration } => {
+                let (at, duration, frame) = (self.on_grid(at), self.on_grid(duration), self.frame());
+                if duration < frame {
+                    return Err(EditError::BadValue);
+                }
+                let Some((index, into)) = self.spine_at(at) else { return Err(EditError::WrongPlace) };
+                let node = &self.spine[index];
+                let Content::Media { asset, source_in } = &node.content else { return Err(EditError::NotMedia) };
+                let shown = (*source_in + node.media_at(into, frame)).max(Tick::ZERO);
+                let mut held = Node::new(format!("{} (held)", node.name), Content::Media { asset: *asset, source_in: shown }, duration);
+                held.held = true;
+                (held.enabled, held.opacity, held.role) = (node.enabled, node.opacity, node.role.clone());
+                (held.placement, held.crop, held.colour) = (node.placement, node.crop, node.colour);
+                let held = self.adopt(held)?;
+                let index = self.split_spine(at);
+                self.spine.insert(index, held);
             }
             Edit::Overwrite { at, node } => {
                 let at = self.on_grid(at);
@@ -556,7 +583,11 @@ impl Sequence {
                 let delta = self.on_grid(delta);
                 let node = self.node(id).ok_or(EditError::NoSuchNode(id))?;
                 let Content::Media { source_in, .. } = &node.content else { return Err(EditError::NotMedia) };
-                let high = Self::media_room(node, media).map_or(Tick(i64::MAX / 4), |(_, tail)| tail);
+                let mut high = Self::media_room(node, media).map_or(Tick(i64::MAX / 4), |(_, tail)| tail);
+                if let (true, Content::Media { asset, .. }) = (node.held, &node.content) {
+                    // Slipping a held frame holds another one: any but past the media's last.
+                    high = media.get(asset).map_or(Tick(i64::MAX / 4), |length| (*length - *source_in - self.frame()).max(Tick::ZERO));
+                }
                 let delta = delta.clamp(-*source_in, high);
                 if delta == Tick::ZERO {
                     return Err(EditError::NothingToDo);
@@ -666,7 +697,7 @@ impl Sequence {
                 }
                 let frame = self.frame();
                 let node = self.node(id).ok_or(EditError::NoSuchNode(id))?;
-                if !matches!(node.content, Content::Media { .. }) {
+                if !matches!(node.content, Content::Media { .. }) || node.held {
                     return Err(EditError::NotMedia);
                 }
                 if node.speed == speed {
@@ -870,7 +901,7 @@ impl Sequence {
 /// playing backwards it starts on the end of what it plays, which follows its length.
 fn start_moves(node: &mut Node, delta: Tick) {
     let played = node.source_of(delta);
-    if let (false, Content::Media { source_in, .. }) = (node.backwards, &mut node.content) {
+    if let (false, Content::Media { source_in, .. }) = (node.backwards || node.held, &mut node.content) {
         *source_in = (*source_in + played).max(Tick::ZERO);
     }
 }
@@ -879,7 +910,7 @@ fn start_moves(node: &mut Node, delta: Tick) {
 /// that much earlier.
 fn end_moves(node: &mut Node, delta: Tick) {
     let played = node.source_of(delta);
-    if let (true, Content::Media { source_in, .. }) = (node.backwards, &mut node.content) {
+    if let (true, Content::Media { source_in, .. }) = (node.backwards && !node.held, &mut node.content) {
         *source_in = (*source_in - played).max(Tick::ZERO);
     }
 }

@@ -321,7 +321,8 @@ impl Renderer {
             let Content::Media { asset, source_in } = &node.content else { continue };
             let (node_from, node_until) = (span.from.seconds(), span.until.seconds());
             let node_start = span.start.seconds();
-            if !node.enabled || node_until <= from || node_from >= until {
+            // A held frame makes no sound.
+            if !node.enabled || node.held || node_until <= from || node_from >= until {
                 continue;
             }
             let Some(asset) = event.asset(*asset) else { continue };
@@ -493,7 +494,7 @@ pub const WRITTEN: &str = "the extension must be .mp4, or .wav for the sound alo
 
 fn has_sound(event: &Event, sequence: &Sequence) -> bool {
     sequence.placed().iter().any(|placed| match &placed.node.content {
-        Content::Media { asset, .. } => placed.node.enabled && event.asset(*asset).is_some_and(|asset| asset.audio.is_some()),
+        Content::Media { asset, .. } => placed.node.enabled && !placed.node.held && event.asset(*asset).is_some_and(|asset| asset.audio.is_some()),
         _ => false,
     })
 }

@@ -1333,6 +1333,13 @@ impl CutCraft {
                 self.edit(Edit::Overwrite { at: self.playhead, node });
             }
             if ui
+                .button("Hold frame")
+                .on_hover_text("Hold the frame at the playhead for two seconds, in silence; what follows moves later. Trim it to the length wanted")
+                .clicked()
+            {
+                self.edit(Edit::Freeze { at: self.playhead, duration: Tick::from_seconds_f64(2.0) });
+            }
+            if ui
                 .button("Add as take")
                 .on_hover_text("Keep the selected media as another take of the selected node, to switch to in the inspector")
                 .clicked()

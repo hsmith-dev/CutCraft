@@ -608,3 +608,34 @@ fn a_node_s_sound_goes_to_a_side_and_loses_what_is_cut() {
         assert_eq!(set(&mut cut, tone), Err(cutcraft_doc::EditError::BadValue), "{tone:?}");
     }
 }
+
+#[test]
+fn a_held_frame_stays_as_it_is_and_makes_no_sound() {
+    // The movie's letters are on the left for its first second and on the right after it.
+    let (mut event, mut cut) = with_movie();
+    let path = PathBuf::from(event.assets[0].path.clone().unwrap());
+    event.assets[0].audio = probe(&path).unwrap().sound.map(|(sample_rate, channels)| AudioInfo { sample_rate, channels });
+    let media = event.media_lengths();
+    let id = cut.spine[0].id;
+    cut.apply(Edit::Trim { id, edge: cutcraft_doc::Edge::End, delta: Tick::from_seconds_f64(60.0) }, &media).unwrap();
+    let whole = cut.duration();
+    let (at, second) = (Tick::from_seconds_f64(0.5), Tick::from_seconds_f64(1.0));
+    let mut renderer = Renderer::new();
+    let was = renderer.frame(&event, &cut, at);
+    cut.apply(Edit::Freeze { at, duration: second + second }, &media).unwrap();
+    assert_eq!(cut.duration(), whole + second + second);
+    // Through the two seconds the frame at the cut goes on showing, though the movie would have moved to the right.
+    for later in [0.0, 0.9, 1.9] {
+        let held = renderer.frame(&event, &cut, at + Tick::from_seconds_f64(later));
+        assert!(held.notes.is_empty(), "{:?}", held.notes);
+        assert!(held.rgba == was.rgba, "{later} s into the hold");
+    }
+    // Then the movie goes on from where it stopped.
+    let (left, right) = halves(&renderer.frame(&event, &cut, at + second + second + Tick::from_seconds_f64(0.75)));
+    assert!(right > left, "{left}, {right}");
+    // Sound before it and after it, none in it.
+    let rate = u64::from(cut.format.sample_rate);
+    let loud = |renderer: &mut Renderer, from: u64| loudness(&renderer.mix(&event, &cut, from, 12_000).left);
+    assert!(loud(&mut renderer, 0) > 0.0 && loud(&mut renderer, rate * 3) > 0.0);
+    assert_eq!(loud(&mut renderer, rate), 0.0);
+}
