@@ -17,7 +17,7 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Sequence | Trim either edge, roll a cut, slip media, reorder the spine, move attached nodes | Built. In the window: drag an edge to trim, drag a spine node onto another to reorder, drag an attached node to move it or change its lane; each drag is one step to undo. Roll and slip have no drag yet (slip has buttons). The node does not follow the pointer while dragged: a line shows where it will go |
 | Sequence | Slide edits, three-point edits from marked ranges | Not started |
 | Sequence | Unlimited undo and redo | Built (200 steps) |
-| Sequence | Markers on nodes | Engine only |
+| Sequence | Markers on nodes | Done: added at the playhead (M), shown in the timeline, listed and removed in the inspector. Not yet renamed in the window |
 | Sequence | Nested sequences, alternate takes in one node, grouped camera angles | Not started |
 | Sequence | Secondary rows of attached nodes that ripple among themselves | Not started |
 | Playback | The frame at the playhead, from H.264, HEVC and ProRes in MP4 and QuickTime files | Built: rendered on the interface thread at the preview's size |

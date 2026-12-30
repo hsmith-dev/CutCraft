@@ -751,6 +751,17 @@ impl CutCraft {
             self.edit(Edit::SetColour { id, colour: Default::default() });
         }
         ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Add marker").on_hover_text("Mark the playhead (M)").clicked() {
+                self.mark();
+            }
+            for marker in &node.markers {
+                let remove = ui.small_button(format!("{} at {:.2} s ✕", marker.name, marker.offset.seconds())).on_hover_text("Remove this marker");
+                if remove.clicked() {
+                    self.edit(Edit::RemoveMarker { id, offset: marker.offset });
+                }
+            }
+        });
         ui.label(format!("Length {:.2} s", node.duration.seconds()));
         let frame = self.sequence().map_or(Tick(1), |sequence| sequence.format.rate.frame_duration());
         ui.horizontal(|ui| {
@@ -1172,6 +1183,21 @@ impl CutCraft {
     }
 
     /// The keys that work whenever no text field has them.
+    /// Marks the playhead: on the selected node if the playhead is in it, or else on the spine node there.
+    fn mark(&mut self) {
+        let Some(sequence) = self.sequence() else { return };
+        let time = sequence.format.rate.snap(self.playhead);
+        let within = |id: NodeId| {
+            let (start, node) = (sequence.start_of_node(id)?, sequence.node(id)?);
+            (time >= start && time < start + node.duration).then_some((id, time - start, node.markers.len()))
+        };
+        let on_spine = sequence.spine_at(time).and_then(|(index, _)| within(sequence.spine[index].id));
+        match self.node.and_then(within).or(on_spine) {
+            Some((id, offset, count)) => self.edit(Edit::AddMarker { id, offset, name: format!("Marker {}", count + 1) }),
+            None => self.status = "There is no node at the playhead to mark.".into(),
+        }
+    }
+
     fn keys(&mut self, ui: &mut Ui) {
         if ui.ctx().egui_wants_keyboard_input() {
             return;
@@ -1199,6 +1225,8 @@ impl CutCraft {
             && let Some(id) = self.node
         {
             self.edit(if shift { Edit::Lift { id } } else { Edit::Delete { id } });
+        } else if pressed(Key::M) {
+            self.mark();
         } else if pressed(Key::ArrowLeft) {
             self.playhead = (self.playhead - step).max(Tick::ZERO);
         } else if pressed(Key::ArrowRight) {
@@ -1436,6 +1464,16 @@ mod tests {
         assert!(app.node.is_none());
         key(&mut app, &context, egui::Key::Z, egui::Modifiers::COMMAND);
         assert_eq!(spine(&app).len(), 3, "undone");
+
+        // M marks the spine node under the playhead, where the playhead is in it.
+        app.node = None;
+        app.playhead = second + Tick::from_seconds_f64(0.5);
+        key(&mut app, &context, egui::Key::M, none);
+        let marked = &app.sequence().unwrap().spine[1];
+        assert_eq!(marked.markers.iter().map(|marker| marker.offset).collect::<Vec<_>>(), [Tick::from_seconds_f64(0.5)], "{}", app.status);
+        let (id, offset) = (marked.id, marked.markers[0].offset);
+        app.edit(Edit::RemoveMarker { id, offset });
+        assert!(app.sequence().unwrap().spine[1].markers.is_empty(), "{}", app.status);
     }
 
     /// Files chosen in the system's chooser are added as media, a chosen library is opened, and unsaved work is kept.

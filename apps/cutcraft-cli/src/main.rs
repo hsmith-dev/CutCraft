@@ -272,6 +272,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 Edit::Rename { id, name: "Wide".into() },
                 Edit::SetTitle { id, text: "Hello".into() },
                 Edit::AddMarker { id, offset: Tick::ZERO, name: "Here".into() },
+                Edit::RemoveMarker { id, offset: Tick::ZERO },
             ];
             println!("Times are in ticks: {} to the second.", craft_timeline::TICKS_PER_SECOND);
             for example in examples {

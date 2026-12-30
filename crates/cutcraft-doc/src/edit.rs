@@ -157,6 +157,11 @@ pub enum Edit {
         offset: Tick,
         name: String,
     },
+    /// Take away the node's marker at `offset` from its start.
+    RemoveMarker {
+        id: NodeId,
+        offset: Tick,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -676,6 +681,15 @@ impl Sequence {
                 let before = node.keyframes.len();
                 node.keyframes.retain(|keyframe| keyframe.offset != offset);
                 if node.keyframes.len() == before {
+                    return Err(EditError::NothingToDo);
+                }
+            }
+            Edit::RemoveMarker { id, offset } => {
+                let offset = self.on_grid(offset);
+                let node = self.node_mut(id).ok_or(EditError::NoSuchNode(id))?;
+                let before = node.markers.len();
+                node.markers.retain(|marker| marker.offset != offset);
+                if node.markers.len() == before {
                     return Err(EditError::NothingToDo);
                 }
             }
