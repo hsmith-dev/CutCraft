@@ -85,6 +85,15 @@ enum Command {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Write the picture of a sequence as an H.264 movie in an MP4 file. The movie has no sound yet.
+    Render {
+        library: PathBuf,
+        movie: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        event: usize,
+        #[arg(long, default_value_t = 0)]
+        sequence: usize,
+    },
     /// Write a sequence as an FCPXML or OpenTimelineIO document, by the output's extension.
     Export {
         library: PathBuf,
@@ -274,6 +283,29 @@ fn run(cli: Cli) -> Result<(), String> {
             println!("event {}: {} media, {} sequences", loaded.events.len(), event.assets.len(), event.sequences.len());
             loaded.events.push(event);
             write(&library, &loaded)
+        }
+        Command::Render { library, movie, event, sequence } => {
+            if movie.extension().and_then(|extension| extension.to_str()).is_none_or(|extension| !extension.eq_ignore_ascii_case("mp4")) {
+                return Err(format!("{}: the extension must be .mp4", movie.display()));
+            }
+            let loaded = read(&library)?;
+            let Some(from) = loaded.events.get(event) else { return Err(format!("the library has no event {event}")) };
+            let Some(sequence) = from.sequences.get(sequence) else { return Err(format!("event {event} has no sequence {sequence}")) };
+            let mut last = 0;
+            let done = cutcraft_render::export(from, sequence, &movie, |frame, of| {
+                let percent = frame * 100 / of.max(1);
+                if percent / 10 != last / 10 {
+                    eprintln!("{percent}%");
+                }
+                last = percent;
+                true
+            })
+            .map_err(|error| format!("{}: {error}", movie.display()))?;
+            for (note, frames) in &done.notes {
+                eprintln!("note: {note} ({frames} frames)");
+            }
+            println!("{} frames, {}x{}, picture only", done.frames, done.width, done.height);
+            Ok(())
         }
         Command::Export { library, document, event, sequence } => {
             let format = document_format(&document)?;

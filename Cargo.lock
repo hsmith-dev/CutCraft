@@ -2394,6 +2394,7 @@ dependencies = [
  "craft-timeline",
  "cutcraft-doc",
  "cutcraft-media",
+ "cutcraft-render",
  "egui",
 ]
 
@@ -2406,6 +2407,7 @@ dependencies = [
  "craft-timeline",
  "cutcraft-doc",
  "cutcraft-media",
+ "cutcraft-render",
  "serde_json",
 ]
 
@@ -2428,6 +2430,16 @@ dependencies = [
  "craft-media-source",
  "craft-time",
  "craft-video",
+]
+
+[[package]]
+name = "cutcraft-render"
+version = "0.1.0"
+dependencies = [
+ "craft-media",
+ "craft-video",
+ "cutcraft-doc",
+ "cutcraft-media",
 ]
 
 [[package]]

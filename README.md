@@ -2,7 +2,7 @@
 
 A video editor with a trackless, rippling sequence, written from scratch in Rust on the [Craft libraries](https://github.com/storytold/craft-libs).
 
-CutCraft is early. Today it has the editing engine, a command line, a plain window, timeline interchange, and the picture of MP4 and QuickTime files in the preview. It does not yet play sound or render a movie file. [docs/roadmap.md](docs/roadmap.md) says exactly what is built.
+CutCraft is early. Today it has the editing engine, a command line, a plain window, timeline interchange, the picture of MP4 and QuickTime files in the preview, and export of a sequence's picture as an H.264 movie. It has no sound yet. [docs/roadmap.md](docs/roadmap.md) says exactly what is built.
 
 ## The idea
 
@@ -29,6 +29,7 @@ cutcraft-cli add-sequence film.cutcraft "First cut"
 cutcraft-cli edits                       # an example of every edit, as JSON
 cutcraft-cli edit film.cutcraft '{"edit":"cut","at":254016000000,"all":true}'
 cutcraft-cli export film.cutcraft cut.fcpxml
+cutcraft-cli render film.cutcraft cut.mp4   # picture only, for now
 cutcraft-cli import film.cutcraft other.otio
 cutcraft-cli info film.cutcraft
 ```
@@ -39,6 +40,7 @@ cutcraft-cli info film.cutcraft
 
 - `crates/cutcraft-doc`: the document, the edits, undo, and interchange. No GUI, no file access.
 - `crates/cutcraft-media`: what a media file holds, and its pictures.
+- `crates/cutcraft-render`: the frame a sequence shows at a time, and a sequence written as a movie file.
 - `apps/cutcraft-cli`: the command line.
 - `apps/cutcraft`: the window.
 

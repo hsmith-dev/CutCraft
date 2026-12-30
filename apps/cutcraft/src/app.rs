@@ -4,7 +4,6 @@
 //! Every change goes through [`Document::edit`] or [`Document::change`], so the window can do
 //! nothing the command line cannot.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use craft::ui::runtime::env::{RootEnv, WindowKey};
@@ -16,7 +15,7 @@ use cutcraft_doc::interchange::{self, Document as TimelineDocument};
 use cutcraft_doc::{
     Asset, AssetId, AudioInfo, Content, Document, Edge, Edit, Event, Format, Library, Node, NodeId, Sequence, SequenceRef, Tick, VideoInfo,
 };
-use cutcraft_media::Movie;
+use cutcraft_render::Renderer;
 use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 /// The height of one lane of the sequence, in points.
@@ -41,24 +40,36 @@ pub struct CutCraft {
     media_path: String,
     /// The playhead moves with the clock.
     running: bool,
+    /// A movie file to write the sequence to.
+    movie_path: String,
+    exporting: Option<Exporting>,
     viewer: Viewer,
 }
 
-/// What the preview shows: the open movie files and the picture on screen.
+/// What the preview shows.
 #[derive(Default)]
 struct Viewer {
-    /// Open files by path. A file that would not open is kept with why, so it is not tried again each frame.
-    movies: HashMap<String, Result<Movie, String>>,
-    /// The picture on screen, and the file and time it is of.
-    shown: Option<(String, Tick, egui::TextureHandle)>,
+    renderer: Renderer,
+    /// The frame on screen, with what it is a frame of: the sequence as it was, the time and the width asked for.
+    shown: Option<(Sequence, Tick, u32, egui::TextureHandle, Vec<String>)>,
+}
+
+/// A movie being written on another thread.
+struct Exporting {
+    path: String,
+    /// Frames done and frames in all, then how it ended.
+    news: std::sync::mpsc::Receiver<ExportNews>,
+    done: u64,
+    of: u64,
+}
+
+enum ExportNews {
+    Progress(u64, u64),
+    Ended(Result<cutcraft_render::Exported, cutcraft_render::ExportError>),
 }
 
 /// What plays at the playhead, for the preview.
 struct Playing {
-    /// The file whose picture is on top and the time in it, when a picture plays.
-    picture: Option<(String, Tick)>,
-    /// Why a node that should show a picture cannot.
-    missing: Option<String>,
     titles: Vec<String>,
     /// One line for each node playing, top lane first.
     lines: Vec<String>,
@@ -96,6 +107,8 @@ impl CutCraft {
             status,
             media_path: String::new(),
             running: false,
+            movie_path: String::new(),
+            exporting: None,
             viewer: Viewer::default(),
         }
     }
@@ -162,8 +175,8 @@ impl CutCraft {
 
     /// What plays at the playhead.
     fn playing(&self) -> Playing {
-        let mut playing = Playing { picture: None, missing: None, titles: Vec::new(), lines: Vec::new() };
-        let (Some(event), Some(sequence)) = (self.document.library().events.get(self.at.event), self.sequence()) else { return playing };
+        let mut playing = Playing { titles: Vec::new(), lines: Vec::new() };
+        let Some(sequence) = self.sequence() else { return playing };
         let mut nodes: Vec<_> = sequence
             .placed()
             .into_iter()
@@ -176,27 +189,65 @@ impl CutCraft {
             let lane = if placed.lane == 0 { "spine".to_string() } else { format!("lane {:+}", placed.lane) };
             match &placed.node.content {
                 Content::Title { text } => {
-                    playing.titles.push(text.clone());
+                    if placed.lane >= 0 {
+                        playing.titles.push(text.clone());
+                    }
                     playing.lines.push(format!("{lane}: “{text}”"));
                 }
-                Content::Media { asset, source_in } => {
-                    playing.lines.push(format!("{lane}: {}", placed.node.name));
-                    let asset = event.asset(*asset);
-                    // The picture on top is the one in the highest lane at or above the spine.
-                    if placed.lane >= 0 && playing.picture.is_none() && playing.missing.is_none() && asset.is_some_and(|asset| asset.video.is_some())
-                    {
-                        match asset.and_then(|asset| asset.path.clone()) {
-                            Some(path) => {
-                                playing.picture = Some((path, *source_in + (sequence.format.rate.snap(self.playhead) - placed.start).max(Tick::ZERO)))
-                            }
-                            None => playing.missing = Some(format!("{} has no file", placed.node.name)),
-                        }
-                    }
-                }
-                Content::Gap => {}
+                _ => playing.lines.push(format!("{lane}: {}", placed.node.name)),
             }
         }
         playing
+    }
+
+    /// Starts writing the sequence to the movie file named in the top bar, on another thread.
+    fn export_movie(&mut self) {
+        let path = self.movie_path.trim().to_string();
+        if !path.to_ascii_lowercase().ends_with(".mp4") {
+            self.status = "Type a movie file name that ends in .mp4.".into();
+            return;
+        }
+        let library = self.document.library();
+        let (Some(event), Some(sequence)) = (library.events.get(self.at.event).cloned(), library.sequence(self.at).cloned()) else { return };
+        let (send, news) = std::sync::mpsc::channel();
+        let to = path.clone();
+        std::thread::spawn(move || {
+            let progress = send.clone();
+            // A window that has gone stops the export.
+            let ended = cutcraft_render::export(&event, &sequence, std::path::Path::new(&to), |done, of| {
+                progress.send(ExportNews::Progress(done, of)).is_ok()
+            });
+            let _ = send.send(ExportNews::Ended(ended));
+        });
+        self.exporting = Some(Exporting { path, news, done: 0, of: 0 });
+    }
+
+    /// Takes the news of a movie being written and says how it is going in the status line.
+    fn follow_export(&mut self, ui: &mut Ui) {
+        let Some(exporting) = &mut self.exporting else { return };
+        let mut ended = None;
+        for news in exporting.news.try_iter() {
+            match news {
+                ExportNews::Progress(done, of) => (exporting.done, exporting.of) = (done, of),
+                ExportNews::Ended(result) => ended = Some(result),
+            }
+        }
+        match ended {
+            None => {
+                self.status = format!("Writing {}: frame {} of {}", exporting.path, exporting.done, exporting.of);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Some(Ok(done)) => {
+                let notes: Vec<String> = done.notes.iter().map(|(note, frames)| format!("{note} ({frames} frames)")).collect();
+                let notes = if notes.is_empty() { String::new() } else { format!(" — {}", notes.join("; ")) };
+                self.status = format!("Wrote {}: {} frames, picture only{notes}", exporting.path, done.frames);
+                self.exporting = None;
+            }
+            Some(Err(error)) => {
+                self.status = format!("{}: {error}", exporting.path);
+                self.exporting = None;
+            }
+        }
     }
 
     fn save(&mut self) {
@@ -295,6 +346,16 @@ impl CutCraft {
             }
             if ui.button("Write").clicked() {
                 self.export();
+            }
+            ui.separator();
+            ui.label("Movie");
+            ui.add(egui::TextEdit::singleline(&mut self.movie_path).desired_width(180.0).hint_text("cut.mp4"));
+            if ui
+                .add_enabled(self.exporting.is_none(), egui::Button::new("Export"))
+                .on_hover_text("Write the sequence's picture as an H.264 movie. Sound is not written yet")
+                .clicked()
+            {
+                self.export_movie();
             }
         });
     }
@@ -415,53 +476,44 @@ impl CutCraft {
         let visuals = ui.visuals().clone();
         ui.painter().rect_filled(rect, CornerRadius::ZERO, visuals.extreme_bg_color);
         let playing = self.playing();
-        let mut note = playing.missing.clone();
-        let mut drawn = false;
-        if let Some((path, time)) = &playing.picture {
-            let current = self.viewer.shown.as_ref().is_some_and(|(shown, at, _)| shown == path && at == time);
+        let library = self.document.library();
+        if let (Some(event), Some(sequence)) = (library.events.get(self.at.event), library.sequence(self.at)) {
+            let time = sequence.format.rate.snap(self.playhead);
+            // No more pixels than the preview has room for, in steps so that resizing does not render each frame anew.
+            let wide = ((rect.width() * ui.ctx().pixels_per_point()) as u32).next_multiple_of(160).clamp(160, 1920);
+            let current = self.viewer.shown.as_ref().is_some_and(|(of, at, width, _, _)| *at == time && *width == wide && of == sequence);
             if !current {
-                let movie = self
-                    .viewer
-                    .movies
-                    .entry(path.clone())
-                    .or_insert_with(|| Movie::open(std::path::Path::new(path)).map_err(|error| error.to_string()));
-                match movie {
-                    Ok(movie) => match movie.picture_at(*time) {
-                        Ok(picture) => {
-                            let image = egui::ColorImage::from_rgba_unmultiplied([picture.width as usize, picture.height as usize], &picture.rgba);
-                            let texture = ui.ctx().load_texture("cutcraft preview", image, egui::TextureOptions::LINEAR);
-                            self.viewer.shown = Some((path.clone(), *time, texture));
-                        }
-                        Err(error) => note = Some(format!("{path}: {error}")),
-                    },
-                    Err(error) => note = Some(format!("{path}: {error}")),
-                }
-            }
-            if note.is_none()
-                && let Some((_, _, texture)) = &self.viewer.shown
-            {
-                let size = texture.size_vec2();
-                let scale = (rect.width() / size.x).min(rect.height() / size.y);
-                let fitted = Rect::from_center_size(rect.center(), size * scale);
-                ui.painter().image(texture.id(), fitted, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
-                for (row, title) in playing.titles.iter().enumerate() {
-                    let at = pos2(fitted.center().x, fitted.bottom() - 24.0 - 30.0 * row as f32);
-                    ui.painter().text(at + vec2(1.0, 1.0), Align2::CENTER_BOTTOM, title, FontId::proportional(24.0), egui::Color32::BLACK);
-                    ui.painter().text(at, Align2::CENTER_BOTTOM, title, FontId::proportional(24.0), egui::Color32::WHITE);
-                }
-                drawn = true;
+                let frame = self.viewer.renderer.frame_within(event, sequence, time, wide);
+                let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
+                let texture = ui.ctx().load_texture("cutcraft preview", image, egui::TextureOptions::LINEAR);
+                // The window draws titles itself, below.
+                let notes = frame.notes.into_iter().filter(|note| !note.starts_with("the title")).collect();
+                self.viewer.shown = Some((sequence.clone(), time, wide, texture, notes));
             }
         }
-        if !drawn {
-            let mut lines = Vec::new();
-            if let Some(note) = note {
-                lines.push(note);
+        if let Some((_, _, _, texture, notes)) = &self.viewer.shown {
+            let size = texture.size_vec2();
+            let scale = (rect.width() / size.x).min(rect.height() / size.y);
+            let fitted = Rect::from_center_size(rect.center(), size * scale);
+            ui.painter().image(texture.id(), fitted, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+            for (row, title) in playing.titles.iter().enumerate() {
+                let at = pos2(fitted.center().x, fitted.bottom() - 24.0 - 30.0 * row as f32);
+                ui.painter().text(at + vec2(1.0, 1.0), Align2::CENTER_BOTTOM, title, FontId::proportional(24.0), egui::Color32::BLACK);
+                ui.painter().text(at, Align2::CENTER_BOTTOM, title, FontId::proportional(24.0), egui::Color32::WHITE);
             }
+            let mut lines = notes.clone();
             if playing.lines.is_empty() {
                 lines.push("Nothing plays at the playhead.".into());
             }
-            lines.extend(playing.lines);
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, lines.join("\n"), FontId::proportional(14.0), visuals.text_color());
+            if !lines.is_empty() {
+                ui.painter().text(
+                    fitted.left_top() + vec2(8.0, 8.0),
+                    Align2::LEFT_TOP,
+                    lines.join("\n"),
+                    FontId::proportional(13.0),
+                    egui::Color32::WHITE,
+                );
+            }
         }
         ui.allocate_rect(rect, Sense::hover());
     }
@@ -648,6 +700,7 @@ impl CutCraft {
 
     fn body(&mut self, ui: &mut Ui) {
         self.advance(ui);
+        self.follow_export(ui);
         egui::Panel::top("cutcraft top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("cutcraft status").show(ui, |ui| {
             let status = if self.status.is_empty() { "Ready" } else { &self.status };
