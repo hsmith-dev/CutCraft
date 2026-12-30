@@ -1834,6 +1834,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-png"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b#fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b"
+dependencies = [
+ "png 0.18.1",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "craft-print"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b#fe1a50a20a3e7248f1b5afa2ca85a2a3fe1b941b"
@@ -2498,8 +2507,10 @@ version = "0.1.0"
 dependencies = [
  "craft-audio",
  "craft-frame",
+ "craft-jpeg",
  "craft-media",
  "craft-media-source",
+ "craft-png",
  "craft-time",
  "craft-video",
  "cutcraft-doc",

@@ -8,7 +8,8 @@ What a professional editor does, in CutCraft's own words, and how much of each i
 | Library | Media described by hand (`cutcraft-cli add-media --seconds`) | Built |
 | Library | MP4 and QuickTime files read for their length, picture size, frame rate and sound layout | Built |
 | Library | Sound files (WAV, AIFF, MP3) as media | Done |
-| Library | Other containers (Matroska, MXF, AVI, transport streams) and stills | Not started (`craft-media`) |
+| Library | Still pictures (8-bit PNG, JPEG) as media | Done; a still counts as an hour of media, and is decoded whole when it is added |
+| Library | Other containers (Matroska, MXF, AVI, transport streams), other still formats | Not started (`craft-media`) |
 | Library | Keywords, favourite and rejected ratings, filtered collections | Model only: stored, no interface |
 | Sequence | Trackless spine that ripples; gaps as nodes; nodes attached in lanes above and below | Built |
 | Sequence | Append, insert, overwrite, attach | Built |

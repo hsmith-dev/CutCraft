@@ -49,3 +49,34 @@ fn a_sound_file_says_how_long_it_is_and_reads_back() {
     let movie = probe(&made::movie()).unwrap();
     assert!(movie.picture.is_some() && movie.sound.is_some());
 }
+
+/// A picture whose left half is red and whose right half is blue, as RGB samples.
+fn two_halves(width: u32, height: u32) -> Vec<u8> {
+    (0..height).flat_map(|_| (0..width).flat_map(move |x| if x < width / 2 { [220, 30, 30] } else { [30, 30, 220] })).collect()
+}
+
+#[test]
+fn a_still_is_one_picture_at_every_time() {
+    let rgb = two_halves(64, 32);
+    let png = std::env::temp_dir().join(format!("cutcraft-{}-still.png", std::process::id()));
+    craft_png::write_8bit(std::fs::File::create(&png).unwrap(), 64, 32, craft_png::Layout::Rgb, &rgb).unwrap();
+    let jpeg = png.with_extension("JPG");
+    std::fs::write(&jpeg, craft_jpeg::encode_baseline(&rgb, 64, 32, 3, 90, craft_jpeg::ChromaSubsampling::default(), &[]).unwrap()).unwrap();
+    for path in [&png, &jpeg] {
+        let facts = probe(path).unwrap();
+        assert_eq!((facts.picture.map(|(width, height, _)| (width, height)), facts.sound), (Some((64, 32)), None), "{path:?}");
+        assert!(facts.duration >= Tick::from_seconds_f64(60.0), "a still can be held a long time");
+        let mut movie = Movie::open(path).unwrap();
+        let first = movie.picture_at(Tick::ZERO).unwrap().clone();
+        assert!(*movie.picture_at(Tick::from_seconds_f64(30.0)).unwrap() == first);
+        // Red on the left, blue on the right, as it was written.
+        let pixel = |x: usize| &first.rgba[(16 * 64 + x) * 4..][..4];
+        assert!(pixel(8)[0] > pixel(8)[2] && pixel(56)[2] > pixel(56)[0], "{path:?}: {:?} {:?}", pixel(8), pixel(56));
+        assert_eq!(pixel(8)[3], 255);
+        let _ = std::fs::remove_file(path);
+    }
+    // A file that only has a picture's name is refused.
+    std::fs::write(&png, b"not a picture").unwrap();
+    assert!(probe(&png).is_err());
+    let _ = std::fs::remove_file(png);
+}

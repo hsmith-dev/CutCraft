@@ -80,7 +80,7 @@ impl HasDisplayHandle for NoWindow {
 }
 
 /// The kinds of file CutCraft reads as media.
-const MEDIA_FILES: [&str; 9] = ["mp4", "m4v", "mov", "m4a", "3gp", "wav", "aif", "aiff", "mp3"];
+const MEDIA_FILES: [&str; 12] = ["mp4", "m4v", "mov", "m4a", "3gp", "png", "jpg", "jpeg", "wav", "aif", "aiff", "mp3"];
 
 fn read_library(path: &std::path::Path) -> Result<Library, String> {
     std::fs::read_to_string(path).map_err(|error| error.to_string()).and_then(|text| Library::from_json(&text).map_err(|error| error.to_string()))
@@ -556,7 +556,7 @@ impl CutCraft {
         {
             self.choosers.ask(FileDialog::open_many().title("Add media").filter("Media", &MEDIA_FILES), Choice::Media);
         }
-        ui.add(egui::TextEdit::singleline(&mut self.media_path).hint_text("clip.mp4, clip.mov or sound.wav"));
+        ui.add(egui::TextEdit::singleline(&mut self.media_path).hint_text("clip.mp4, still.png or sound.wav"));
         if ui.button("Add media file").on_hover_text("Read the named file and add it to the selected event").clicked() {
             let path = self.media_path.clone();
             self.add_media_at(&path);

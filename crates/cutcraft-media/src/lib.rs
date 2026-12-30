@@ -49,7 +49,7 @@ pub struct Facts {
 fn open_file(path: &Path) -> Result<(FileReader, Mp4File), MediaError> {
     let extension = path.extension().and_then(|extension| extension.to_str()).unwrap_or("").to_ascii_lowercase();
     if !["mp4", "m4v", "mov", "m4a", "3gp"].contains(&extension.as_str()) {
-        return Err(MediaError::Unsupported(format!("CutCraft reads MP4, QuickTime, WAV, AIFF and MP3 files so far, not .{extension}")));
+        return Err(MediaError::Unsupported(format!("CutCraft reads MP4, QuickTime, PNG, JPEG, WAV, AIFF and MP3 files so far, not .{extension}")));
     }
     let reader = FileReader::open(path).map_err(|error| MediaError::Io(error.to_string()))?;
     let file = isobmff::open(&reader).map_err(|error| MediaError::Decode(error.to_string()))?;
@@ -116,6 +116,9 @@ pub fn probe(path: &Path) -> Result<Facts, MediaError> {
     if SOUND_FILES.contains(&extension.as_str()) {
         return probe_sound(path, &extension);
     }
+    if is_still(path) {
+        return still(path).map(|picture| still_facts(&picture));
+    }
     let (_, file) = open_file(path)?;
     let facts = facts_of(&file);
     if facts.picture.is_none() && facts.sound.is_none() {
@@ -135,8 +138,91 @@ pub struct Picture {
 /// How many samples past the wanted one a decoder is fed before it must have given the wanted picture.
 const REORDER: usize = 32;
 
-/// An open movie file, giving the picture at any time.
-pub struct Movie {
+/// An open movie or still picture file, giving the picture at any time.
+pub struct Movie(Source);
+
+enum Source {
+    Film(Box<Film>),
+    Still(Picture),
+}
+
+impl Movie {
+    pub fn open(path: &Path) -> Result<Movie, MediaError> {
+        Ok(Movie(if is_still(path) { Source::Still(still(path)?) } else { Source::Film(Box::new(Film::open(path)?)) }))
+    }
+
+    pub fn facts(&self) -> Facts {
+        match &self.0 {
+            Source::Film(film) => film.facts(),
+            Source::Still(picture) => still_facts(picture),
+        }
+    }
+
+    /// The picture showing at `time` from the start of the file. Past the end, the last picture. A still shows
+    /// its one picture at every time.
+    pub fn picture_at(&mut self, time: Tick) -> Result<&Picture, MediaError> {
+        match &mut self.0 {
+            Source::Film(film) => film.picture_at(time),
+            Source::Still(picture) => Ok(picture),
+        }
+    }
+}
+
+/// The kinds of file that hold one picture.
+const STILL_FILES: [&str; 3] = ["png", "jpg", "jpeg"];
+
+/// How long a still is taken to be as media: an hour, so a node of it can be made as long as anyone needs.
+pub const STILL_LENGTH: Tick = Tick(3600 * craft_time::TICKS_PER_SECOND);
+
+/// The most pixels on a side, and the most bytes, of a still CutCraft reads.
+const STILL_SIDE: u32 = 16_384;
+const STILL_BYTES: usize = 1 << 30;
+
+/// Whether the file at `path` is, by its name, a still picture.
+pub fn is_still(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| STILL_FILES.iter().any(|still| extension.eq_ignore_ascii_case(still)))
+}
+
+fn still_facts(picture: &Picture) -> Facts {
+    Facts { duration: STILL_LENGTH, picture: Some((picture.width, picture.height, FrameRate::FPS_24)), sound: None }
+}
+
+/// The picture in a PNG or JPEG file.
+fn still(path: &Path) -> Result<Picture, MediaError> {
+    let unsupported = |error: &dyn std::fmt::Display| MediaError::Unsupported(error.to_string());
+    let file = std::fs::File::open(path).map_err(|error| MediaError::Io(error.to_string()))?;
+    if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("png")) {
+        let limits = craft_png::ReadLimits::new(STILL_SIDE, STILL_SIDE, STILL_BYTES);
+        let image = craft_png::read_8bit(std::io::BufReader::new(file), limits).map_err(|error| unsupported(&error))?;
+        let rgba = match image.layout {
+            craft_png::Layout::Rgba => image.samples,
+            craft_png::Layout::Rgb => image.samples.as_chunks::<3>().0.iter().flat_map(|[red, green, blue]| [*red, *green, *blue, 255]).collect(),
+            craft_png::Layout::Gray => image.samples.iter().flat_map(|grey| [*grey, *grey, *grey, 255]).collect(),
+        };
+        return Ok(Picture { width: image.width, height: image.height, rgba });
+    }
+    let length = file.metadata().map_err(|error| MediaError::Io(error.to_string()))?.len();
+    if length > STILL_BYTES as u64 {
+        return Err(MediaError::Unsupported("the picture file is larger than CutCraft reads".into()));
+    }
+    let bytes = std::fs::read(path).map_err(|error| MediaError::Io(error.to_string()))?;
+    let mut limits = craft_jpeg::Limits::default();
+    limits.max_pixels = u64::from(STILL_SIDE) * u64::from(STILL_SIDE);
+    limits.max_alloc = STILL_BYTES as u64;
+    let image = craft_jpeg::decode(&bytes, &limits, craft_jpeg::adobe_transform(&bytes)).map_err(|error| unsupported(&error))?;
+    let samples = match image.samples {
+        craft_jpeg::Samples::U8(samples) => samples,
+        craft_jpeg::Samples::U16(samples) => samples.into_iter().map(|sample| (sample >> 8) as u8).collect(),
+    };
+    let rgba =
+        craft_jpeg::to_rgba8(&samples, image.components).map_err(|error| MediaError::Unsupported(format!("a picture with {} channels", error.0)))?;
+    Ok(Picture { width: image.width, height: image.height, rgba })
+}
+
+/// A movie file being decoded.
+struct Film {
     reader: FileReader,
     file: Mp4File,
     track: usize,
@@ -149,16 +235,16 @@ pub struct Movie {
     last: Option<(i64, Picture)>,
 }
 
-impl Movie {
-    pub fn open(path: &Path) -> Result<Movie, MediaError> {
+impl Film {
+    fn open(path: &Path) -> Result<Film, MediaError> {
         let (reader, file) = open_file(path)?;
         let track = file.track_of_kind(TrackKind::Video).ok_or(MediaError::NoPicture)?;
         let params = file.tracks[track].codec_params();
         let decoder = TrackDecoder::new(&params).map_err(|error| MediaError::Unsupported(error.to_string()))?;
-        Ok(Movie { reader, file, track, decoder, next: 0, ready: Vec::new(), last: None })
+        Ok(Film { reader, file, track, decoder, next: 0, ready: Vec::new(), last: None })
     }
 
-    pub fn facts(&self) -> Facts {
+    fn facts(&self) -> Facts {
         facts_of(&self.file)
     }
 
@@ -178,8 +264,7 @@ impl Movie {
         Some(self.ready.remove(0))
     }
 
-    /// The picture showing at `time` from the start of the file. Past the end, the last picture.
-    pub fn picture_at(&mut self, time: Tick) -> Result<&Picture, MediaError> {
+    fn picture_at(&mut self, time: Tick) -> Result<&Picture, MediaError> {
         let track = &self.file.tracks[self.track];
         let scaled = time.max(Tick::ZERO).to_rational_floor(1, i64::from(track.timescale.max(1)));
         let target = track.sample_at_presentation_time(scaled).ok_or(MediaError::NoPicture)?;
